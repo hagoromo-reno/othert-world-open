@@ -1,0 +1,6 @@
+{
+  "name": "Aethelgard: GPS MMORPG",
+  "description": "MMORPG de localização em tempo real estilo OSRS com biomas primitivos estilo ARK, coleta de recursos, dungeons, crafting e mercado global.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

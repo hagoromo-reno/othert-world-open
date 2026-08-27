@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    touch-action: manipulation;
+  }
+}
+
+.font-medieval {
+  font-family: 'Cinzel', serif;
+}
+
+.font-pixel {
+  font-family: 'VT323', monospace;
+}
+
+/* Custom RPG Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(28, 25, 23, 0.8);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(180, 83, 9, 0.6);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(217, 119, 6, 0.9);
+}
+
+/* Leaflet dark/game theme customizations */
+.leaflet-container {
+  background: #0c0a09 !important;
+  font-family: inherit;
+}
+.leaflet-control-zoom {
+  border: 1px solid #78350f !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5) !important;
+  border-radius: 8px !important;
+  overflow: hidden;
+}
+.leaflet-control-zoom a {
+  background-color: #1c1917 !important;
+  color: #f59e0b !important;
+  border-bottom: 1px solid #44403c !important;
+}
+.leaflet-control-zoom a:hover {
+  background-color: #292524 !important;
+  color: #fbbf24 !important;
+}
+.leaflet-control-attribution {
+  background: rgba(12, 10, 9, 0.75) !important;
+  color: #78716c !important;
+  font-size: 9px !important;
+}
+.leaflet-control-attribution a {
+  color: #d97706 !important;
+}
+
+/* Player Hero Beacon & Pulse animation */
+@keyframes hero-beacon-pulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+  }
+  50% {
+    opacity: 0.4;
+    box-shadow: 0 0 0 20px rgba(245, 158, 11, 0.1);
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+    box-shadow: 0 0 0 35px rgba(245, 158, 11, 0);
+  }
+}
+
+@keyframes hero-glow-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.player-beacon-ping {
+  animation: hero-beacon-pulse 2.2s cubic-bezier(0, 0.2, 0.8, 1) infinite;
+}
+
+.player-hero-float {
+  animation: hero-glow-float 3s ease-in-out infinite;
+}
+
+/* In-range node subtle bounce & shine */
+@keyframes in-range-pulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 4px #22c55e);
+  }
+  50% {
+    transform: scale(1.08);
+    filter: drop-shadow(0 0 10px #4ade80);
+  }
+}
+
+.in-range-node-glow {
+  animation: in-range-pulse 2s ease-in-out infinite;
+}
+
+/* Shake animation for hits and gathering */
+@keyframes shake-anim {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  20% { transform: translate(-3px, 2px) rotate(-1deg); }
+  40% { transform: translate(3px, -2px) rotate(1deg); }
+  60% { transform: translate(-2px, -1px) rotate(-0.5deg); }
+  80% { transform: translate(2px, 1px) rotate(0.5deg); }
+}
+
+.animate-gather-shake {
+  animation: shake-anim 0.4s ease-in-out;
+}
+
+/* OSRS style level up glow */
+@keyframes gold-shine {
+  0% { filter: drop-shadow(0 0 2px #d97706); }
+  50% { filter: drop-shadow(0 0 16px #facc15); }
+  100% { filter: drop-shadow(0 0 2px #d97706); }
+}
+
+.gold-glow {
+  animation: gold-shine 2s infinite ease-in-out;
+}
