@@ -240,6 +240,249 @@ app.post('/api/overpass-proxy', async (req, res) => {
   res.json(compiledData);
 });
 
+// Community In-Memory State for Interactive Collaborative RPG Experience
+interface Discovery {
+  id: string;
+  name: string;
+  type: string;
+  lat: number;
+  lng: number;
+  reporter: string;
+  timestamp: number;
+}
+
+interface BoardMessage {
+  id: string;
+  name: string;
+  message: string;
+  lat: number;
+  lng: number;
+  timestamp: number;
+}
+
+interface ActiveRaid {
+  id: string;
+  dungeonId: string;
+  dungeonName: string;
+  lat: number;
+  lng: number;
+  creator: string;
+  participantsCount: number;
+  timestamp: number;
+  isActive: boolean;
+}
+
+const communityDiscoveries: Discovery[] = [];
+const boardMessages: BoardMessage[] = [];
+const activeRaids: ActiveRaid[] = [];
+
+// Helper to calculate distance in meters on the backend
+function backendGetDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number) {
+  const R = 6371e3; // Earth radius
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
+  const deltaLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+  const a =
+    Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return R * c;
+}
+
+// 1. Community Coordinate Discoveries Endpoint
+app.get('/api/community/discoveries', (req, res) => {
+  const lat = parseFloat(req.query.lat as string) || -23.5505;
+  const lng = parseFloat(req.query.lng as string) || -46.6333;
+
+  // Filter discoveries within 3 km range
+  let localDisc = communityDiscoveries.filter(
+    (d) => backendGetDistanceMeters(lat, lng, d.lat, d.lng) < 3000
+  );
+
+  // Auto-seed active discoveries if the area is empty to show community gameplay
+  if (localDisc.length < 3) {
+    const seedNames = [
+      'Reserva Abundante de Carvalho e Bagas',
+      'Veio Gigante de Mithril e Enxofre',
+      'Ninho de Cocatriz com Joias Antigas',
+      'Sítio Sagrado de Relíquias de Éter',
+    ];
+    const seedTypes = ['woodcutting', 'mining', 'hunting', 'foraging'];
+    const seedReporters = ['Eldar_Hunter', 'Ygritte_Frost', 'Bjorn_Iron', 'Dusk_Alchemist'];
+
+    const newSeeds: Discovery[] = [];
+    for (let i = 0; i < 4; i++) {
+      const seedLat = lat + (Math.sin(i * 4.5) * 0.0016);
+      const seedLng = lng + (Math.cos(i * 4.5) * 0.0018);
+      const id = `seed_disc_${seedLat.toFixed(5)}_${seedLng.toFixed(5)}`;
+
+      if (!communityDiscoveries.some((d) => d.id === id)) {
+        const seedDisc: Discovery = {
+          id,
+          name: seedNames[i],
+          type: seedTypes[i],
+          lat: seedLat,
+          lng: seedLng,
+          reporter: seedReporters[i],
+          timestamp: Date.now() - (i * 1200000),
+        };
+        communityDiscoveries.push(seedDisc);
+        newSeeds.push(seedDisc);
+      }
+    }
+    localDisc = [...localDisc, ...newSeeds];
+  }
+
+  res.json(localDisc);
+});
+
+app.post('/api/community/discoveries', (req, res) => {
+  const { name, type, lat, lng, reporter } = req.body;
+  if (!name || !type || !lat || !lng) {
+    res.status(400).json({ error: 'Missing required discovery fields' });
+    return;
+  }
+
+  const id = `disc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const newDisc: Discovery = {
+    id,
+    name,
+    type,
+    lat: parseFloat(lat),
+    lng: parseFloat(lng),
+    reporter: reporter || 'Desconhecido',
+    timestamp: Date.now(),
+  };
+
+  communityDiscoveries.push(newDisc);
+  res.json({ success: true, discovery: newDisc });
+});
+
+// 2. Community Tip Board (Mural de Avisos da Comunidade)
+app.get('/api/community/board', (req, res) => {
+  const lat = parseFloat(req.query.lat as string) || -23.5505;
+  const lng = parseFloat(req.query.lng as string) || -46.6333;
+
+  let localMsgs = boardMessages.filter(
+    (m) => backendGetDistanceMeters(lat, lng, m.lat, m.lng) < 3000
+  );
+
+  // Seed default notes from community players to make it feel alive instantly
+  if (localMsgs.length < 3) {
+    const seedMsgs = [
+      'A taverna de comércio ao norte vende Poções de Resistência excelentes!',
+      'Alguém quer se juntar para derrotar o Tirano de Magma? Preciso de tanker!',
+      'Cuidado! A oeste tem um ninho de feras com muito dano de veneno.',
+      'Achei um veio enorme de cobreSnapping perto da ponte de pedra!',
+    ];
+    const seedReporters = ['Ragnar_L', 'Lagertha_V', 'Floki_Ship', 'Gyrth_Steel'];
+
+    const newSeeds: BoardMessage[] = [];
+    for (let i = 0; i < 4; i++) {
+      const seedLat = lat + (Math.cos(i * 3) * 0.0012);
+      const seedLng = lng + (Math.sin(i * 3) * 0.0014);
+      const id = `seed_msg_${seedLat.toFixed(5)}_${seedLng.toFixed(5)}`;
+
+      if (!boardMessages.some((m) => m.id === id)) {
+        const seedMsg: BoardMessage = {
+          id,
+          name: seedReporters[i],
+          message: seedMsgs[i],
+          lat: seedLat,
+          lng: seedLng,
+          timestamp: Date.now() - (i * 900000),
+        };
+        boardMessages.push(seedMsg);
+        newSeeds.push(seedMsg);
+      }
+    }
+    localMsgs = [...localMsgs, ...newSeeds];
+  }
+
+  res.json(localMsgs);
+});
+
+app.post('/api/community/board', (req, res) => {
+  const { name, message, lat, lng } = req.body;
+  if (!name || !message || !lat || !lng) {
+    res.status(400).json({ error: 'Missing required message fields' });
+    return;
+  }
+
+  const id = `msg_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const newMsg: BoardMessage = {
+    id,
+    name,
+    message,
+    lat: parseFloat(lat),
+    lng: parseFloat(lng),
+    timestamp: Date.now(),
+  };
+
+  boardMessages.push(newMsg);
+  res.json({ success: true, message: newMsg });
+});
+
+// 3. Cooperative Dungeon Raid Support Endpoint
+app.get('/api/community/raids', (req, res) => {
+  const lat = parseFloat(req.query.lat as string) || -23.5505;
+  const lng = parseFloat(req.query.lng as string) || -46.6333;
+
+  // Active raids within 5 km
+  const localRaids = activeRaids.filter(
+    (r) => r.isActive && backendGetDistanceMeters(lat, lng, r.lat, r.lng) < 5000
+  );
+
+  res.json(localRaids);
+});
+
+app.post('/api/community/raids', (req, res) => {
+  const { dungeonId, dungeonName, lat, lng, creator } = req.body;
+  if (!dungeonId || !dungeonName || !lat || !lng || !creator) {
+    res.status(400).json({ error: 'Missing raid fields' });
+    return;
+  }
+
+  // Disable any other active raid for this dungeon/creator to avoid duplicates
+  activeRaids.forEach((r) => {
+    if (r.dungeonId === dungeonId && r.creator === creator) {
+      r.isActive = false;
+    }
+  });
+
+  const id = `raid_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const newRaid: ActiveRaid = {
+    id,
+    dungeonId,
+    dungeonName,
+    lat: parseFloat(lat),
+    lng: parseFloat(lng),
+    creator,
+    participantsCount: 1, // Creator starts it
+    timestamp: Date.now(),
+    isActive: true,
+  };
+
+  activeRaids.push(newRaid);
+  res.json({ success: true, raid: newRaid });
+});
+
+app.post('/api/community/raids/:id/join', (req, res) => {
+  const { id } = req.params;
+  const raid = activeRaids.find((r) => r.id === id);
+
+  if (!raid || !raid.isActive) {
+    res.status(404).json({ error: 'Raid not found or expired' });
+    return;
+  }
+
+  raid.participantsCount += 1;
+  res.json({ success: true, participantsCount: raid.participantsCount });
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });

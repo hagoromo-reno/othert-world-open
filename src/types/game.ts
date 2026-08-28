@@ -156,6 +156,10 @@ export interface Dungeon {
   boss: DungeonBoss;
   reputationAward: number;
   recommendedGear: string;
+  isTradePost?: boolean;
+  rating?: number;
+  tradeItems?: Array<{ itemId: string; name: string; price: number; stock: number; category: string }>;
+  isCleared?: boolean;
 }
 
 export interface MarketListing {

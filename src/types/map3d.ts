@@ -54,6 +54,7 @@ export interface MapFeatureSet {
   roads: MapRoadSegment[];
   terrains: MapTerrainPolygon[];
   buildings?: MapBuildingPolygon[];
+  commercialPOIs?: { id: string; name: string; type: string; lat: number; lng: number; rating: number }[];
   centerLat: number;
   centerLng: number;
   radiusMeters: number;

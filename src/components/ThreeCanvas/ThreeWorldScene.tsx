@@ -464,12 +464,17 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
       setIsLoadingMap(true);
       lastMapFetchCoordRef.current = { lat, lng };
-      worldAnchorRef.current = { lat, lng };
 
       try {
         // Fetch real OSM vector features (roads, buildings, parks, water)
-        const features = await fetchMapFeatures(lat, lng, 650, currentBiome);
+        const features = await fetchMapFeatures(lat, lng, 380, currentBiome);
         setFeatureSet(features);
+
+        // ALWAYS center coordinate projection around the exact features anchor coordinates (features.centerLat, features.centerLng)
+        // to prevent any drifting, shifting, or warp misalignment when player moves relative to the cache grid!
+        const anchorLat = features.centerLat;
+        const anchorLng = features.centerLng;
+        worldAnchorRef.current = { lat: anchorLat, lng: anchorLng };
 
         // Build stylized 3D Meshes for Terrain, Extruded Buildings, Roads, Water & Foliage
         if (sceneRef.current) {
@@ -478,15 +483,15 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
             map3DMeshRef.current.dispose();
           }
 
-          const map3DGroup = build3DMapTerrain(features, lat, lng, currentBiome);
+          const map3DGroup = build3DMapTerrain(features, anchorLat, anchorLng, currentBiome);
           sceneRef.current.add(map3DGroup.group);
           map3DMeshRef.current = map3DGroup;
 
           // Calculate exact physical width of the 3D ground plane in meters to ensure perfect 1-to-1 texture alignment
           const planePhysicalSpan = Math.max(features.radiusMeters * 3.4, 750);
 
-          // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping
-          generateRealMapTileCanvas(lat, lng, planePhysicalSpan, currentBiome, features).then((tileCanvas) => {
+          // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping centered at the exact same anchor coordinates!
+          generateRealMapTileCanvas(anchorLat, anchorLng, planePhysicalSpan, currentBiome, features).then((tileCanvas) => {
             if (map3DMeshRef.current) {
               map3DMeshRef.current.updateGroundTexture(tileCanvas);
             }

@@ -14,7 +14,7 @@ function hashCoords(lat: number, lng: number, salt: number): number {
   return Math.abs(hash);
 }
 
-// Generate uniform natural resource nodes around the player's GPS position with clean spacing
+// Generate dynamic, organic natural resource nodes around the player's GPS position
 export function generateLocalWorldNodes(
   centerLat: number,
   centerLng: number,
@@ -72,70 +72,78 @@ export function generateLocalWorldNodes(
     return minDist <= maxDistMeters ? closest : null;
   };
 
-  // Coordinate offset approximations (1 deg lat ~ 111,000m, 1 deg lng ~ 111,000m * cos(lat))
-  // Clean ~80-90m grid step to prevent overlapping clusters and visual clutter
-  const latOffsetStep = 0.00075; // ~83 meters
+  // Coordinate offset approximations
+  const latOffsetStep = 0.00075; // ~83 meters grid
   const lngOffsetStep = 0.00075 / Math.cos((centerLat * Math.PI) / 180 || 1);
-
   const gridSteps = Math.ceil(radiusMeters / 83);
 
-  // Center coordinate rounded to grid to keep static stability while walking
+  // Round to grid to maintain structural stability while walking
   const baseLat = Math.round(centerLat / latOffsetStep) * latOffsetStep;
   const baseLng = Math.round(centerLng / lngOffsetStep) * lngOffsetStep;
 
   for (let dy = -gridSteps; dy <= gridSteps; dy++) {
     for (let dx = -gridSteps; dx <= gridSteps; dx++) {
-      // Don't spawn beyond circular radius
-      const distFromCenterMeters = Math.sqrt(
-        Math.pow(dy * 83, 2) + Math.pow(dx * 83, 2)
-      );
+      const distFromCenterMeters = Math.sqrt(Math.pow(dy * 83, 2) + Math.pow(dx * 83, 2));
       if (distFromCenterMeters > radiusMeters) continue;
 
       const cellLat = baseLat + dy * latOffsetStep;
       const cellLng = baseLng + dx * lngOffsetStep;
       const cellBiome = getBiomeAtLocation(cellLat, cellLng);
 
-      const cellSeed = hashCoords(cellLat, cellLng, 42);
+      const cellSeed = hashCoords(cellLat, cellLng, 77);
       const spawnRoll = (cellSeed % 100) / 100;
 
-      // ~50% chance to spawn a node in this grid cell (yields ~22-26 clean, well-spaced nodes)
-      if (spawnRoll > 0.50) continue;
+      // ~55% chance to spawn a resource node in this cell
+      if (spawnRoll > 0.55) continue;
 
-      // Gentle organic jitter (max ~15 meters) so nodes look natural without overlapping
+      // Gentle organic coordinate jitter
       const jitterX = (((cellSeed * 9301 + 49297) % 233280) / 233280 - 0.5) * 0.00015;
       const jitterY = ((((cellSeed + 13) * 9301 + 49297) % 233280) / 233280 - 0.5) * 0.00015;
 
       let nodeLat = cellLat + jitterY;
       let nodeLng = cellLng + jitterX;
 
-      const typeRoll = ((cellSeed >> 3) % 100);
+      const typeRoll = (cellSeed >> 2) % 100;
       const nodeId = `node_${cellLat.toFixed(5)}_${cellLng.toFixed(5)}`;
 
+      // ALGORITMO INTELIGENTE DE DETERMINAÇÃO DE ZONAS
+      // 1. Verificar se é uma "Floresta Densa" (woodlands)
+      const isSnappedForest = forestPoints.length > 0 && !!findClosestSnappedPoint(nodeLat, nodeLng, forestPoints, 90);
+      const isHashedForest = (cellSeed % 10) < 3; // 30% pockets
+      const isForestZone = isSnappedForest || isHashedForest || cellBiome === 'primeval_forest' || cellBiome === 'redwood_highlands';
+
+      // 2. Verificar se é um "Sítio de Mineração / Pedreira" (mining sites / quarries)
+      const isSnappedMiningSite = cellBiome === 'volcanic_crags';
+      const isHashedMiningSite = (cellSeed % 10) >= 8; // 20% pockets
+      const isMiningZone = isSnappedMiningSite || isHashedMiningSite;
+
       let nodeType: 'woodcutting' | 'mining' | 'fishing' | 'foraging' | 'hunting' = 'foraging';
-      
-      // Determine node type based on biome and typeRoll
-      if (cellBiome === 'primeval_forest' || cellBiome === 'redwood_highlands') {
-        if (typeRoll < 35) nodeType = 'woodcutting';
-        else if (typeRoll < 60) nodeType = 'foraging';
-        else if (typeRoll < 85) nodeType = 'hunting';
+
+      if (isForestZone) {
+        // High Woodcutting & Foraging bias
+        if (typeRoll < 45) nodeType = 'woodcutting';
+        else if (typeRoll < 75) nodeType = 'foraging';
+        else if (typeRoll < 90) nodeType = 'hunting';
         else nodeType = 'mining';
-      } else if (cellBiome === 'volcanic_crags') {
-        if (typeRoll < 55) nodeType = 'mining';
-        else nodeType = 'hunting';
+      } else if (isMiningZone) {
+        // Strong Mining bias
+        if (typeRoll < 65) nodeType = 'mining';
+        else if (typeRoll < 85) nodeType = 'hunting';
+        else nodeType = 'foraging';
       } else if (cellBiome === 'coastal_shallows') {
         if (typeRoll < 60) nodeType = 'fishing';
         else nodeType = 'foraging';
       } else if (cellBiome === 'swamp_marsh') {
-        if (typeRoll < 50) nodeType = 'foraging';
+        if (typeRoll < 55) nodeType = 'foraging';
         else nodeType = 'hunting';
       } else if (cellBiome === 'tundra_peaks') {
-        if (typeRoll < 50) nodeType = 'mining';
+        if (typeRoll < 55) nodeType = 'mining';
         else nodeType = 'hunting';
       } else {
         nodeType = 'foraging';
       }
 
-      // Snap coordinates intelligently based on node type and real map features!
+      // Snapping coordination with OSM features
       if (nodeType === 'woodcutting' && forestPoints.length > 0) {
         const snap = findClosestSnappedPoint(nodeLat, nodeLng, forestPoints, 120);
         if (snap) {
@@ -148,243 +156,48 @@ export function generateLocalWorldNodes(
           nodeLat = snap.lat;
           nodeLng = snap.lng;
         }
-      } else if (nodeType === 'foraging' && forestPoints.length > 0) {
-        const snap = findClosestSnappedPoint(nodeLat, nodeLng, forestPoints, 90);
-        if (snap) {
-          nodeLat = snap.lat;
-          nodeLng = snap.lng;
-        }
       }
 
+      // NOVO SISTEMA DE PROVIMENTO: Objetos Comuns vs Objetos Difíceis / Raros em Pockets
       let node: ResourceNode;
 
-      if (cellBiome === 'primeval_forest' || cellBiome === 'redwood_highlands') {
-        if (nodeType === 'woodcutting') {
-          // Woodcutting Tree
-          const isRare = typeRoll < 10;
+      if (nodeType === 'woodcutting') {
+        // Woodcutting Node
+        const isTitán = isForestZone && typeRoll < 12; // Rare titanium redwood tree
+        node = {
+          id: nodeId,
+          name: isTitán ? 'Secóia Ancestral Titânica (DIFÍCIL)' : 'Carvalho Primitivo (COMUM)',
+          type: 'woodcutting',
+          biome: cellBiome,
+          levelReq: isTitán ? 15 : 1,
+          lat: nodeLat,
+          lng: nodeLng,
+          rarity: isTitán ? 'rare' : 'common',
+          icon: 'TreePine',
+          maxHealth: isTitán ? 6 : 3,
+          currentHealth: isTitán ? 6 : 3,
+          respawnTimeMs: isTitán ? 50000 : 20000,
+          isDepleted: false,
+          xpReward: isTitán ? 80 : 25,
+          drops: isTitán
+            ? [
+                { itemId: 'wood_redwood', minQty: 1, maxQty: 3, chance: 1.0 },
+                { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 0.9 },
+              ]
+            : [
+                { itemId: 'wood_oak', minQty: 1, maxQty: 2, chance: 1.0 },
+                { itemId: 'fiber_primitive', minQty: 1, maxQty: 1, chance: 0.4 },
+              ],
+        };
+      } else if (nodeType === 'mining') {
+        // Mining Node
+        const isRichVein = isMiningZone && typeRoll < 15;
+        const isMithril = cellBiome === 'tundra_peaks' && typeRoll < 12;
+
+        if (isMithril) {
           node = {
             id: nodeId,
-            name: isRare ? 'Secóia Ancestral Titânica' : 'Carvalho Primitivo',
-            type: 'woodcutting',
-            biome: cellBiome,
-            levelReq: isRare ? 15 : 1,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: isRare ? 'rare' : 'common',
-            icon: 'TreePine',
-            maxHealth: isRare ? 5 : 3,
-            currentHealth: isRare ? 5 : 3,
-            respawnTimeMs: isRare ? 45000 : 25000,
-            isDepleted: false,
-            xpReward: isRare ? 75 : 30,
-            drops: isRare
-              ? [{ itemId: 'wood_redwood', minQty: 1, maxQty: 3, chance: 1.0 }, { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 0.8 }]
-              : [{ itemId: 'wood_oak', minQty: 1, maxQty: 2, chance: 1.0 }, { itemId: 'fiber_primitive', minQty: 1, maxQty: 2, chance: 0.5 }],
-          };
-        } else if (nodeType === 'foraging') {
-          // Foraging Plants
-          node = {
-            id: nodeId,
-            name: 'Moita de Calêndula & Fibras',
-            type: 'foraging',
-            biome: cellBiome,
-            levelReq: 1,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'common',
-            icon: 'Flower2',
-            maxHealth: 2,
-            currentHealth: 2,
-            respawnTimeMs: 20000,
-            isDepleted: false,
-            xpReward: 22,
-            drops: [
-              { itemId: 'herb_marigold', minQty: 1, maxQty: 2, chance: 0.9 },
-              { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 1.0 },
-            ],
-          };
-        } else if (nodeType === 'hunting') {
-          // Hunting Beast
-          node = {
-            id: nodeId,
-            name: 'Rastro de Cervo Primitivo',
-            type: 'hunting',
-            biome: cellBiome,
-            levelReq: 3,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'common',
-            icon: 'Footprints',
-            maxHealth: 3,
-            currentHealth: 3,
-            respawnTimeMs: 30000,
-            isDepleted: false,
-            xpReward: 35,
-            drops: [
-              { itemId: 'hide_leather', minQty: 1, maxQty: 2, chance: 1.0 },
-              { itemId: 'raw_meat', minQty: 1, maxQty: 3, chance: 1.0 },
-            ],
-          };
-        } else {
-          // Copper / Surface vein
-          node = {
-            id: nodeId,
-            name: 'Veio Rochoso de Cobre',
-            type: 'mining',
-            biome: cellBiome,
-            levelReq: 1,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'common',
-            icon: 'Gem',
-            maxHealth: 3,
-            currentHealth: 3,
-            respawnTimeMs: 25000,
-            isDepleted: false,
-            xpReward: 25,
-            drops: [{ itemId: 'ore_copper', minQty: 1, maxQty: 3, chance: 1.0 }],
-          };
-        }
-      } else if (cellBiome === 'volcanic_crags') {
-        if (nodeType === 'mining') {
-          const isObsidian = typeRoll < 20;
-          node = {
-            id: nodeId,
-            name: isObsidian ? 'Veio Vulcânico de Obsidiana' : 'Veio de Ferro Ígneo',
-            type: 'mining',
-            biome: cellBiome,
-            levelReq: isObsidian ? 25 : 12,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: (isObsidian ? 'rare' : 'uncommon') as ItemRarity,
-            icon: isObsidian ? 'Flame' : 'Gem',
-            maxHealth: isObsidian ? 6 : 4,
-            currentHealth: isObsidian ? 6 : 4,
-            respawnTimeMs: isObsidian ? 60000 : 35000,
-            isDepleted: false,
-            xpReward: isObsidian ? 110 : 55,
-            drops: isObsidian
-              ? [{ itemId: 'ore_obsidian', minQty: 1, maxQty: 2, chance: 1.0 }]
-              : [{ itemId: 'ore_iron', minQty: 1, maxQty: 3, chance: 1.0 }],
-          };
-        } else {
-          node = {
-            id: nodeId,
-            name: 'Fera de Magma Voraz',
-            type: 'hunting',
-            biome: cellBiome,
-            levelReq: 18,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'rare',
-            icon: 'Footprints',
-            maxHealth: 5,
-            currentHealth: 5,
-            respawnTimeMs: 50000,
-            isDepleted: false,
-            xpReward: 80,
-            drops: [
-              { itemId: 'chitin_shell', minQty: 2, maxQty: 4, chance: 1.0 },
-              { itemId: 'raw_meat', minQty: 2, maxQty: 4, chance: 1.0 },
-            ],
-          };
-        }
-      } else if (cellBiome === 'coastal_shallows') {
-        if (nodeType === 'fishing') {
-          const isDeep = typeRoll < 15;
-          node = {
-            id: nodeId,
-            name: isDeep ? 'Cardume de Peixe-Leão & Pérolas' : 'Cardume de Truta Costeira',
-            type: 'fishing',
-            biome: cellBiome,
-            levelReq: isDeep ? 18 : 1,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: isDeep ? 'rare' : 'common',
-            icon: 'Fish',
-            maxHealth: 3,
-            currentHealth: 3,
-            respawnTimeMs: 25000,
-            isDepleted: false,
-            xpReward: isDeep ? 65 : 25,
-            drops: isDeep
-              ? [
-                  { itemId: 'raw_lionfish', minQty: 1, maxQty: 2, chance: 1.0 },
-                  { itemId: 'black_pearl', minQty: 1, maxQty: 1, chance: 0.3 },
-                ]
-              : [{ itemId: 'raw_trout', minQty: 1, maxQty: 3, chance: 1.0 }],
-          };
-        } else {
-          node = {
-            id: nodeId,
-            name: 'Algas Medicinais & Fibras',
-            type: 'foraging',
-            biome: cellBiome,
-            levelReq: 1,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'common',
-            icon: 'Flower2',
-            maxHealth: 2,
-            currentHealth: 2,
-            respawnTimeMs: 20000,
-            isDepleted: false,
-            xpReward: 20,
-            drops: [
-              { itemId: 'herb_marigold', minQty: 1, maxQty: 2, chance: 0.8 },
-              { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 1.0 },
-            ],
-          };
-        }
-      } else if (cellBiome === 'swamp_marsh') {
-        if (nodeType === 'foraging') {
-          node = {
-            id: nodeId,
-            name: 'Cluster de Cogumelos Esporos',
-            type: 'foraging',
-            biome: cellBiome,
-            levelReq: 10,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'uncommon',
-            icon: 'Disc',
-            maxHealth: 3,
-            currentHealth: 3,
-            respawnTimeMs: 30000,
-            isDepleted: false,
-            xpReward: 40,
-            drops: [
-              { itemId: 'herb_spore_shroom', minQty: 1, maxQty: 3, chance: 1.0 },
-              { itemId: 'fiber_primitive', minQty: 1, maxQty: 3, chance: 0.7 },
-            ],
-          };
-        } else {
-          node = {
-            id: nodeId,
-            name: 'Artrópode Gigante do Lodo',
-            type: 'hunting',
-            biome: cellBiome,
-            levelReq: 14,
-            lat: nodeLat,
-            lng: nodeLng,
-            rarity: 'uncommon',
-            icon: 'Footprints',
-            maxHealth: 4,
-            currentHealth: 4,
-            respawnTimeMs: 35000,
-            isDepleted: false,
-            xpReward: 55,
-            drops: [
-              { itemId: 'chitin_shell', minQty: 2, maxQty: 3, chance: 1.0 },
-              { itemId: 'raw_meat', minQty: 1, maxQty: 2, chance: 0.9 },
-            ],
-          };
-        }
-      } else if (cellBiome === 'tundra_peaks') {
-        if (nodeType === 'mining') {
-          node = {
-            id: nodeId,
-            name: 'Veio Glacial de Mithril',
+            name: 'Veio Glacial de Mithril (RARO)',
             type: 'mining',
             biome: cellBiome,
             levelReq: 30,
@@ -399,49 +212,143 @@ export function generateLocalWorldNodes(
             xpReward: 140,
             drops: [{ itemId: 'ore_mithril', minQty: 1, maxQty: 2, chance: 1.0 }],
           };
-        } else {
+        } else if (isRichVein) {
           node = {
             id: nodeId,
-            name: 'Mamute Primordial Solitário',
-            type: 'hunting',
+            name: cellBiome === 'volcanic_crags' ? 'Veio Vulcânico de Obsidiana (DIFÍCIL)' : 'Grande Veio de Ferro Negro (DIFÍCIL)',
+            type: 'mining',
             biome: cellBiome,
-            levelReq: 28,
+            levelReq: cellBiome === 'volcanic_crags' ? 22 : 12,
             lat: nodeLat,
             lng: nodeLng,
             rarity: 'rare',
-            icon: 'Footprints',
-            maxHealth: 6,
-            currentHealth: 6,
-            respawnTimeMs: 60000,
+            icon: 'Flame',
+            maxHealth: 5,
+            currentHealth: 5,
+            respawnTimeMs: 45000,
             isDepleted: false,
-            xpReward: 120,
+            xpReward: cellBiome === 'volcanic_crags' ? 95 : 55,
+            drops: cellBiome === 'volcanic_crags'
+              ? [{ itemId: 'ore_obsidian', minQty: 1, maxQty: 2, chance: 1.0 }]
+              : [{ itemId: 'ore_iron', minQty: 2, maxQty: 4, chance: 1.0 }],
+          };
+        } else {
+          node = {
+            id: nodeId,
+            name: 'Veio Rochoso de Cobre (COMUM)',
+            type: 'mining',
+            biome: cellBiome,
+            levelReq: 1,
+            lat: nodeLat,
+            lng: nodeLng,
+            rarity: 'common',
+            icon: 'Gem',
+            maxHealth: 3,
+            currentHealth: 3,
+            respawnTimeMs: 20000,
+            isDepleted: false,
+            xpReward: 25,
+            drops: [{ itemId: 'ore_copper', minQty: 1, maxQty: 3, chance: 1.0 }],
+          };
+        }
+      } else if (nodeType === 'fishing') {
+        // Fishing Node
+        const isSpecialSchool = typeRoll < 15;
+        node = {
+          id: nodeId,
+          name: isSpecialSchool ? 'Cardume de Peixe-Leão & Pérolas (DIFÍCIL)' : 'Cardume de Truta Costeira (COMUM)',
+          type: 'fishing',
+          biome: cellBiome,
+          levelReq: isSpecialSchool ? 18 : 1,
+          lat: nodeLat,
+          lng: nodeLng,
+          rarity: isSpecialSchool ? 'rare' : 'common',
+          icon: 'Fish',
+          maxHealth: 3,
+          currentHealth: 3,
+          respawnTimeMs: 25000,
+          isDepleted: false,
+          xpReward: isSpecialSchool ? 65 : 25,
+          drops: isSpecialSchool
+            ? [
+                { itemId: 'raw_lionfish', minQty: 1, maxQty: 2, chance: 1.0 },
+                { itemId: 'black_pearl', minQty: 1, maxQty: 1, chance: 0.35 },
+              ]
+            : [{ itemId: 'raw_trout', minQty: 1, maxQty: 3, chance: 1.0 }],
+        };
+      } else if (nodeType === 'foraging') {
+        // Foraging Node
+        const isRareHerb = isForestZone && typeRoll < 15;
+        if (isRareHerb) {
+          node = {
+            id: nodeId,
+            name: 'Cluster de Cogumelos Esporos (DIFÍCIL)',
+            type: 'foraging',
+            biome: cellBiome,
+            levelReq: 8,
+            lat: nodeLat,
+            lng: nodeLng,
+            rarity: 'uncommon',
+            icon: 'Disc',
+            maxHealth: 3,
+            currentHealth: 3,
+            respawnTimeMs: 30000,
+            isDepleted: false,
+            xpReward: 45,
             drops: [
-              { itemId: 'hide_mammoth', minQty: 1, maxQty: 3, chance: 1.0 },
-              { itemId: 'raw_meat', minQty: 3, maxQty: 6, chance: 1.0 },
+              { itemId: 'herb_spore_shroom', minQty: 1, maxQty: 3, chance: 1.0 },
+              { itemId: 'fiber_primitive', minQty: 1, maxQty: 2, chance: 0.6 },
+            ],
+          };
+        } else {
+          node = {
+            id: nodeId,
+            name: 'Moita de Calêndula & Fibras (COMUM)',
+            type: 'foraging',
+            biome: cellBiome,
+            levelReq: 1,
+            lat: nodeLat,
+            lng: nodeLng,
+            rarity: 'common',
+            icon: 'Flower2',
+            maxHealth: 2,
+            currentHealth: 2,
+            respawnTimeMs: 15000,
+            isDepleted: false,
+            xpReward: 20,
+            drops: [
+              { itemId: 'herb_marigold', minQty: 1, maxQty: 2, chance: 0.8 },
+              { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 1.0 },
             ],
           };
         }
       } else {
-        // Ancient Ruins
+        // Hunting Node
+        const isBeast = typeRoll < 20;
         node = {
           id: nodeId,
-          name: 'Monólito Arcano Ancestral',
-          type: 'foraging',
-          biome: 'ancient_ruins',
-          levelReq: 20,
+          name: isBeast ? 'Fera de Magma Voraz (DIFÍCIL)' : 'Rastro de Cervo Primitivo (COMUM)',
+          type: 'hunting',
+          biome: cellBiome,
+          levelReq: isBeast ? 15 : 1,
           lat: nodeLat,
           lng: nodeLng,
-          rarity: 'legendary',
-          icon: 'Sparkles',
-          maxHealth: 4,
-          currentHealth: 4,
-          respawnTimeMs: 90000,
+          rarity: isBeast ? 'rare' : 'common',
+          icon: 'Footprints',
+          maxHealth: isBeast ? 5 : 3,
+          currentHealth: isBeast ? 5 : 3,
+          respawnTimeMs: isBeast ? 45000 : 25000,
           isDepleted: false,
-          xpReward: 200,
-          drops: [
-            { itemId: 'relic_arcane_shard', minQty: 1, maxQty: 1, chance: 0.8 },
-            { itemId: 'wood_ancient', minQty: 1, maxQty: 2, chance: 0.6 },
-          ],
+          xpReward: isBeast ? 80 : 30,
+          drops: isBeast
+            ? [
+                { itemId: 'chitin_shell', minQty: 2, maxQty: 4, chance: 1.0 },
+                { itemId: 'raw_meat', minQty: 1, maxQty: 3, chance: 1.0 },
+              ]
+            : [
+                { itemId: 'hide_leather', minQty: 1, maxQty: 2, chance: 1.0 },
+                { itemId: 'raw_meat', minQty: 1, maxQty: 2, chance: 0.8 },
+              ],
         };
       }
 
@@ -449,46 +356,210 @@ export function generateLocalWorldNodes(
     }
   }
 
-  // Anchor the 3 major Dungeons nearby in different compass bearings around player
-  // If we have real road points, place the dungeons AT actual road coordinates! This is incredibly coherent!
-  let placedDungeons = 0;
-  if (roadPoints.length > 10) {
-    // Select 3 distinct road coordinates spaced out
-    const spacing = Math.floor(roadPoints.length / 4);
-    const indices = [spacing, spacing * 2, spacing * 3];
-    indices.forEach((rIdx, dIdx) => {
-      if (DUNGEONS_DATABASE[dIdx] && roadPoints[rIdx]) {
-        const dung = {
-          ...DUNGEONS_DATABASE[dIdx],
-          lat: roadPoints[rIdx].lat,
-          lng: roadPoints[rIdx].lng,
-        };
-        dungeons.push(dung);
-        placedDungeons++;
+  // NOVO ALGORITMO DE DUNGEONS COMPOSTAS COMO "PONTOS DE COMÉRCIO REGISTRADOS"
+  if (features && features.commercialPOIs && features.commercialPOIs.length > 0) {
+    features.commercialPOIs.forEach((poi: any, idx: number) => {
+      const rating = poi.rating || 4.2;
+      
+      let minLevel = 1;
+      let levelTitle = "Iniciante";
+      let recommendedGear = "Equipamentos de Ferro";
+      let difficultyMultiplier = 1;
+
+      if (rating >= 4.7) {
+        minLevel = 35;
+        levelTitle = "Lendária Guilda";
+        recommendedGear = "Armaduras de Mithril e Armas Elementais";
+        difficultyMultiplier = 4;
+      } else if (rating >= 4.4) {
+        minLevel = 22;
+        levelTitle = "Forte Comercial";
+        recommendedGear = "Armas de Obsidiana e Elixires de Vigor";
+        difficultyMultiplier = 2.5;
+      } else if (rating >= 4.0) {
+        minLevel = 10;
+        levelTitle = "Feitoria Avançada";
+        recommendedGear = "Armas de Ferro e Culinária de Status";
+        difficultyMultiplier = 1.5;
+      } else {
+        minLevel = 3;
+        levelTitle = "Posto Comercial";
+        recommendedGear = "Armadura de Couro e Poções Básicas";
+        difficultyMultiplier = 1.0;
       }
+
+      const typeLower = poi.type.toLowerCase();
+      let bossName = "Supervisor do Mercado";
+      let bossTitle = "Gatuno Imperial Corrompido";
+      let bossIcon = "Swords";
+      
+      if (typeLower.includes('cafe') || typeLower.includes('restaurant') || typeLower.includes('bakery') || typeLower.includes('pub')) {
+        bossName = `Mestre Cuca ${poi.name.split(' ')[0]}`;
+        bossTitle = "Cozinheiro Ancestral Enlouquecido";
+        bossIcon = "UtensilsCrossed";
+      } else if (typeLower.includes('bank') || typeLower.includes('marketplace')) {
+        bossName = `Financista ${poi.name.split(' ')[0]}`;
+        bossTitle = "Guardião Corrompido do Tesouro";
+        bossIcon = "Coins";
+      } else if (typeLower.includes('pharmacy')) {
+        bossName = `Alquimista ${poi.name.split(' ')[0]}`;
+        bossTitle = "Destilador Cego de Venenos";
+        bossIcon = "FlaskConical";
+      } else if (typeLower.includes('museum') || typeLower.includes('historic') || typeLower.includes('attraction')) {
+        bossName = `Espírito de ${poi.name.split(' ')[0]}`;
+        bossTitle = "Líder Antigo Guardião de Relíquias";
+        bossIcon = "Sparkles";
+      }
+
+      const bossLevel = Math.round(minLevel * 1.3) + 2;
+      const maxHp = Math.round(150 * difficultyMultiplier);
+
+      // Inventory setup based on rating & POI Category
+      const tradeItems: Array<{ itemId: string; name: string; price: number; stock: number; category: string }> = [];
+      if (typeLower.includes('cafe') || typeLower.includes('restaurant') || typeLower.includes('bakery') || typeLower.includes('pub')) {
+        tradeItems.push(
+          { itemId: 'cooked_meat', name: 'Carne de Fera Assada (Prato Feito)', price: 15, stock: 8, category: 'food' },
+          { itemId: 'raw_trout', name: 'Truta Costeira Crua', price: 8, stock: 15, category: 'raw_material' }
+        );
+        if (rating >= 4.4) {
+          tradeItems.push(
+            { itemId: 'raw_lionfish', name: 'Carne Crua de Peixe-Leão', price: 40, stock: 4, category: 'food' }
+          );
+        }
+      } else if (typeLower.includes('bank') || typeLower.includes('marketplace') || typeLower.includes('shop')) {
+        tradeItems.push(
+          { itemId: 'ore_copper', name: 'Cobre Bruto Comercial', price: 12, stock: 20, category: 'metal' },
+          { itemId: 'fiber_primitive', name: 'Fibras Tecidas Finas', price: 4, stock: 40, category: 'materials' }
+        );
+        if (rating >= 4.4) {
+          tradeItems.push(
+            { itemId: 'ore_iron', name: 'Minério de Ferro Negro', price: 30, stock: 10, category: 'metal' }
+          );
+        }
+        if (rating >= 4.7) {
+          tradeItems.push(
+            { itemId: 'ore_obsidian', name: 'Pedra Rara de Obsidiana Ígnea', price: 120, stock: 3, category: 'metal' }
+          );
+        }
+      } else if (typeLower.includes('pharmacy')) {
+        tradeItems.push(
+          { itemId: 'herb_marigold', name: 'Bagas de Calêndula', price: 6, stock: 25, category: 'potions' }
+        );
+        if (rating >= 4.0) {
+          tradeItems.push(
+            { itemId: 'herb_spore_shroom', name: 'Esporo Pântano Concentrado', price: 25, stock: 8, category: 'potions' }
+          );
+        }
+      } else {
+        tradeItems.push(
+          { itemId: 'wood_oak', name: 'Madeira de Carvalho Resistente', price: 6, stock: 20, category: 'wood' },
+          { itemId: 'fiber_primitive', name: 'Fibras Primitivas', price: 3, stock: 35, category: 'fiber' }
+        );
+      }
+
+      const dungeon: Dungeon = {
+        id: `dung_trade_${poi.id}`,
+        name: `${levelTitle}: ${poi.name}`,
+        description: `Estabelecimento comercial registrado de ${poi.type.toUpperCase()} convertido em Masmorra da Guilda Comercial. Derrote o Chefe da Guilda para liberar as melhores taxas e itens raros de comércio! Avaliação real: ⭐${rating}`,
+        biome: currentBiome,
+        minLevel,
+        lat: poi.lat,
+        lng: poi.lng,
+        roomsCount: rating >= 4.7 ? 4 : rating >= 4.0 ? 3 : 2,
+        reputationAward: Math.round(120 * difficultyMultiplier),
+        recommendedGear,
+        isTradePost: true,
+        rating,
+        tradeItems,
+        isCleared: false,
+        boss: {
+          id: `boss_poi_${poi.id}`,
+          name: bossName,
+          title: bossTitle,
+          level: bossLevel,
+          biome: currentBiome,
+          maxHp,
+          hp: maxHp,
+          attack: Math.round(10 * difficultyMultiplier) + 3,
+          defense: Math.round(3 * difficultyMultiplier) + 1,
+          xpReward: Math.round(200 * difficultyMultiplier),
+          icon: bossIcon,
+          abilities: [
+            {
+              name: 'Ataque Corporativo Esmagador',
+              damage: Math.round(15 * difficultyMultiplier),
+              description: 'Provoca dano físico e rouba 10 moedas de ouro.',
+              cooldownTurns: 3,
+            }
+          ],
+          lootTable: [
+            { itemId: 'relic_arcane_shard', chance: rating >= 4.4 ? 0.7 : 0.15, minQty: 1, maxQty: 1 },
+            { itemId: 'bar_iron', chance: 0.8, minQty: 1, maxQty: 4 },
+          ],
+        },
+      };
+
+      dungeons.push(dungeon);
     });
   }
 
-  // Fallback to offset bearing coordinates if roadPoints are not available or not enough
-  if (placedDungeons < 3) {
-    const dungeonPlacements = [
-      { offsetLat: 0.0018, offsetLng: 0.0012, idx: 0 },
-      { offsetLat: -0.0022, offsetLng: -0.0016, idx: 1 },
-      { offsetLat: 0.0014, offsetLng: -0.0024, idx: 2 },
+  // Dynamic Fallback Dungeons in case OSM didn't provide POIs
+  if (dungeons.length === 0) {
+    const defaultDungOffsets = [
+      { latOffset: 0.0018, lngOffset: 0.0012, name: 'Mercado Central da Guilda Solar', type: 'marketplace', rating: 4.8 },
+      { latOffset: -0.0022, lngOffset: -0.0016, name: 'Taverna Secreta do Dragão Manso', type: 'pub', rating: 4.5 },
+      { latOffset: 0.0014, lngOffset: -0.0024, name: 'Farmácia Alquímica de Éter', type: 'pharmacy', rating: 3.9 },
     ];
 
-    dungeonPlacements.forEach((dp) => {
-      // Don't double add
-      if (dungeons.some(d => d.id === DUNGEONS_DATABASE[dp.idx].id)) return;
-      
-      if (DUNGEONS_DATABASE[dp.idx]) {
-        const dung = {
-          ...DUNGEONS_DATABASE[dp.idx],
-          lat: centerLat + dp.offsetLat,
-          lng: centerLng + dp.offsetLng,
-        };
-        dungeons.push(dung);
-      }
+    defaultDungOffsets.forEach((off, idx) => {
+      const minLevel = off.rating >= 4.7 ? 25 : off.rating >= 4.4 ? 12 : 5;
+      const recommendedGear = minLevel >= 25 ? 'Armas de Obsidiana e Elixires' : 'Corte de Ferro e Couro';
+
+      const dungeon: Dungeon = {
+        id: `dung_fallback_${idx}`,
+        name: `${off.rating >= 4.7 ? 'Grande Guilda' : 'Posto'} : ${off.name}`,
+        description: `Masmorra comercial registrada de ${off.type.toUpperCase()} protegida pela guilda local. Derrote o chefe para habilitar trocas de mercadores. Avaliação comercial: ⭐${off.rating}`,
+        biome: currentBiome,
+        minLevel,
+        lat: centerLat + off.latOffset,
+        lng: centerLng + off.lngOffset,
+        roomsCount: 3,
+        reputationAward: off.rating >= 4.7 ? 300 : 150,
+        recommendedGear,
+        isTradePost: true,
+        rating: off.rating,
+        isCleared: false,
+        tradeItems: [
+          { itemId: 'cooked_meat', name: 'Ração de Viagem de Fera', price: 18, stock: 12, category: 'food' },
+          { itemId: 'wood_oak', name: 'Carvalho Primordial Seco', price: 8, stock: 20, category: 'wood' },
+        ],
+        boss: {
+          id: `boss_fallback_${idx}`,
+          name: `Diretor de Finanças ${off.name.split(' ')[0]}`,
+          title: `Fiscal da Guilda ${off.type.toUpperCase()}`,
+          level: minLevel + 4,
+          biome: currentBiome,
+          maxHp: minLevel >= 25 ? 550 : 220,
+          hp: minLevel >= 25 ? 550 : 220,
+          attack: minLevel >= 25 ? 45 : 18,
+          defense: minLevel >= 25 ? 20 : 8,
+          xpReward: minLevel >= 25 ? 1000 : 350,
+          icon: 'Swords',
+          abilities: [
+            {
+              name: 'Gelo Retaliador',
+              damage: minLevel >= 25 ? 55 : 20,
+              description: 'Lança blocos de gelo nos inimigos.',
+              cooldownTurns: 4,
+            }
+          ],
+          lootTable: [
+            { itemId: 'relic_arcane_shard', chance: 0.5, minQty: 1, maxQty: 1 },
+          ],
+        },
+      };
+
+      dungeons.push(dungeon);
     });
   }
 

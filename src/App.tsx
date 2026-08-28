@@ -13,6 +13,7 @@ import { GrandExchangePanel } from './components/Market/GrandExchangePanel';
 import { DungeonModal } from './components/Dungeon/DungeonModal';
 import { DungeonEntryCard } from './components/Dungeon/DungeonEntryCard';
 import { LevelUpModal } from './components/Modals/LevelUpModal';
+import { CommunityPanel } from './components/CommunityPanel';
 
 const GameContainer: React.FC = () => {
   const {
@@ -67,6 +68,7 @@ const GameContainer: React.FC = () => {
         {activeTab === 'crafting' && <CraftingPanel />}
         {activeTab === 'inventory' && <InventoryPanel />}
         {activeTab === 'market' && <GrandExchangePanel />}
+        {activeTab === 'community' && <CommunityPanel />}
       </main>
 
       {/* Ask to return to real location if player moved virtually */}

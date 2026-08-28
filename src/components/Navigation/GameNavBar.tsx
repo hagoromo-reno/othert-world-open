@@ -16,11 +16,13 @@ import {
   Layers,
   Settings,
   X,
+  Users,
+  MessageSquare,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { calculateCombatLevel, calculateTotalLevel, formatGold } from '../../utils/gameMath';
 
-export type GameTab = 'map' | 'skills' | 'crafting' | 'inventory' | 'market';
+export type GameTab = 'map' | 'skills' | 'crafting' | 'inventory' | 'market' | 'community';
 
 export const GameNavBar: React.FC<{
   activeTab: GameTab;
@@ -257,65 +259,77 @@ export const GameNavBar: React.FC<{
 
       {/* Bottom Floating Navigation Tabs Bar */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 bg-stone-950/95 border-t border-amber-900/50 backdrop-blur-lg px-2 py-1 shadow-2xl">
-        <div className="max-w-md mx-auto grid grid-cols-5 gap-1 text-center">
+        <div className="max-w-md mx-auto grid grid-cols-6 gap-0.5 text-center">
           <button
             onClick={() => setActiveTab('map')}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'map'
                 ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Map className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mundo</span>
+            <Map className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Mundo</span>
           </button>
 
           <button
             onClick={() => setActiveTab('skills')}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'skills'
                 ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Trophy className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Skills</span>
+            <Trophy className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Skills</span>
           </button>
 
           <button
             onClick={() => setActiveTab('crafting')}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'crafting'
                 ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Hammer className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Forja</span>
+            <Hammer className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Forja</span>
           </button>
 
           <button
             onClick={() => setActiveTab('inventory')}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'inventory'
                 ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Package className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mochila</span>
+            <Package className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Mochila</span>
           </button>
 
           <button
             onClick={() => setActiveTab('market')}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'market'
                 ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
-            <Coins className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mercado</span>
+            <Coins className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Mercado</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('community')}
+            className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
+              activeTab === 'community'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span className="text-[8.5px] mt-0.5 font-bold tracking-tight">Mural</span>
           </button>
         </div>
       </nav>

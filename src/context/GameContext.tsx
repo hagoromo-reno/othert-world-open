@@ -96,6 +96,16 @@ interface GameContextType {
   
   closeLevelUpModal: () => void;
   showToast: (msg: string) => void;
+
+  // Community State and Actions
+  communityDiscoveries: any[];
+  boardMessages: any[];
+  activeRaids: any[];
+  shareDiscovery: (name: string, type: string) => Promise<void>;
+  postBoardMessage: (message: string) => Promise<void>;
+  startRaid: (dungeonId: string, dungeonName: string, dungeonLat: number, dungeonLng: number) => Promise<void>;
+  joinRaid: (raidId: string) => Promise<void>;
+  refreshCommunityData: () => Promise<void>;
 }
 
 const STORAGE_KEY = 'aethelgard_player_save_v1';
@@ -192,6 +202,110 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, 3200);
   }, []);
 
+  // Community Client State & Hooks
+  const [communityDiscoveries, setCommunityDiscoveries] = useState<any[]>([]);
+  const [boardMessages, setBoardMessages] = useState<any[]>([]);
+  const [activeRaids, setActiveRaids] = useState<any[]>([]);
+
+  const refreshCommunityData = useCallback(async () => {
+    if (!user) return;
+    const { lat, lng } = user.location;
+    try {
+      const [discRes, boardRes, raidsRes] = await Promise.all([
+        fetch(`/api/community/discoveries?lat=${lat}&lng=${lng}`),
+        fetch(`/api/community/board?lat=${lat}&lng=${lng}`),
+        fetch(`/api/community/raids?lat=${lat}&lng=${lng}`)
+      ]);
+      if (discRes.ok) {
+        const d = await discRes.json();
+        setCommunityDiscoveries(d);
+      }
+      if (boardRes.ok) {
+        const b = await boardRes.json();
+        setBoardMessages(b);
+      }
+      if (raidsRes.ok) {
+        const r = await raidsRes.json();
+        setActiveRaids(r);
+      }
+    } catch (err) {
+      console.warn('[Community Context] Error loading community state:', err);
+    }
+  }, [user?.location.lat, user?.location.lng]);
+
+  useEffect(() => {
+    refreshCommunityData();
+    const interval = setInterval(refreshCommunityData, 35000);
+    return () => clearInterval(interval);
+  }, [refreshCommunityData]);
+
+  const shareDiscovery = useCallback(async (name: string, type: string) => {
+    if (!user) return;
+    const { lat, lng } = user.location;
+    try {
+      const res = await fetch('/api/community/discoveries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, type, lat, lng, reporter: user.name }),
+      });
+      if (res.ok) {
+        showToast(`📍 Compartilhado: ${name}!`);
+        refreshCommunityData();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [user, refreshCommunityData, showToast]);
+
+  const postBoardMessage = useCallback(async (message: string) => {
+    if (!user) return;
+    const { lat, lng } = user.location;
+    try {
+      const res = await fetch('/api/community/board', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: user.name, message, lat, lng }),
+      });
+      if (res.ok) {
+        showToast('💬 Dica fixada no Mural de Avisos!');
+        refreshCommunityData();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [user, refreshCommunityData, showToast]);
+
+  const startRaid = useCallback(async (dungeonId: string, dungeonName: string, dungeonLat: number, dungeonLng: number) => {
+    if (!user) return;
+    try {
+      const res = await fetch('/api/community/raids', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dungeonId, dungeonName, lat: dungeonLat, lng: dungeonLng, creator: user.name }),
+      });
+      if (res.ok) {
+        showToast('⚔️ Chamada de Rally iniciada! Guerreiros convocados!');
+        refreshCommunityData();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [user, refreshCommunityData, showToast]);
+
+  const joinRaid = useCallback(async (raidId: string) => {
+    try {
+      const res = await fetch(`/api/community/raids/${raidId}/join`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        showToast('🤝 Você se juntou ao grupo de ataque cooperativo!');
+        refreshCommunityData();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [refreshCommunityData, showToast]);
+
   // Save player state changes
   useEffect(() => {
     if (user) {
@@ -228,7 +342,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let isCancelled = false;
     const calculatedBiome = getBiomeAtLocation(lat, lng);
 
-    fetchMapFeatures(lat, lng, 650, calculatedBiome)
+    fetchMapFeatures(lat, lng, 380, calculatedBiome)
       .then((features) => {
         if (isCancelled) return;
         const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 450, features);
@@ -850,12 +964,23 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user) return;
     setActiveDungeon(dungeon);
     setActiveDungeonTurn(1);
-    setDungeonCombatLog([
+
+    const activeRaidForDungeon = activeRaids.find(
+      (r) => r.dungeonId === dungeon.id && r.isActive
+    );
+    const raidParticipants = activeRaidForDungeon ? activeRaidForDungeon.participantsCount : 1;
+    const initialLogs = [
       `Você adentrou a ${dungeon.name}!`,
       `O ar é denso de energia mística. O guardião ${dungeon.boss.name} (Nível ${dungeon.boss.level}) surge das sombras!`,
-    ]);
+    ];
+    if (raidParticipants > 1) {
+      initialLogs.push(
+        `🤝 FORÇA COOPERATIVA ATIVA: +${(raidParticipants - 1) * 10}% de bônus de combate concedidos por ${raidParticipants} aventureiros de Aethelgard unidos!`
+      );
+    }
+    setDungeonCombatLog(initialLogs);
     sound.playMonsterHit();
-  }, [user]);
+  }, [user, activeRaids]);
 
   // Dungeon Turn Combat Action
   const dungeonAction = useCallback((actionType: 'attack' | 'special' | 'defend' | 'potion' | 'flee') => {
@@ -872,6 +997,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let playerDefenseBonus = 0;
     const logs: string[] = [];
 
+    const activeRaidForDungeon = activeRaids.find(
+      (r) => r.dungeonId === activeDungeon.id && r.isActive
+    );
+    const raidParticipants = activeRaidForDungeon ? activeRaidForDungeon.participantsCount : 1;
+    const raidMultiplier = 1 + (raidParticipants - 1) * 0.10;
+
     // Calculate player gear attack/defense
     let totalAtk = 10 + (user.skills.combat?.level || 1) * 3;
     let totalDef = 5;
@@ -880,6 +1011,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (eq?.stats?.attack) totalAtk += eq.stats.attack;
       if (eq?.stats?.defense) totalDef += eq.stats.defense;
     });
+
+    if (raidParticipants > 1) {
+      totalAtk = Math.round(totalAtk * raidMultiplier);
+      totalDef = Math.round(totalDef * raidMultiplier);
+    }
 
     if (actionType === 'attack') {
       sound.playSlash();
@@ -1140,6 +1276,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cancelMarketListing,
         closeLevelUpModal,
         showToast,
+        communityDiscoveries,
+        boardMessages,
+        activeRaids,
+        shareDiscovery,
+        postBoardMessage,
+        startRaid,
+        joinRaid,
+        refreshCommunityData,
       }}
     >
       {children}

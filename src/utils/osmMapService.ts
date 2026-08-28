@@ -373,76 +373,211 @@ export async function fetchMapFeatures(
   const maxLngBldg = (centerLng + deltaLngBldg).toFixed(6);
   const bboxBldg = `${minLatBldg},${minLngBldg},${maxLatBldg},${maxLngBldg}`;
 
-  const overpassQuery = `[out:json][timeout:15];(way["highway"](${bbox});way["leisure"~"park|garden|pitch"](${bbox});way["landuse"~"forest|grass|meadow|village_green"](${bbox});way["natural"~"water|wood|scrub|sand|beach"](${bbox});way["waterway"~"river|stream|canal"](${bbox});way["building"](${bboxBldg}););out geom;`;
+  const overpassQuery = `[out:json][timeout:15];(way["highway"](${bbox});way["leisure"~"park|garden|pitch"](${bbox});way["landuse"~"forest|grass|meadow|village_green"](${bbox});way["natural"~"water|wood|scrub|sand|beach"](${bbox});way["waterway"~"river|stream|canal"](${bbox});way["building"](${bboxBldg});node["amenity"~"cafe|restaurant|bank|pub|pharmacy|marketplace"](${bboxBldg});node["shop"](${bboxBldg});node["tourism"~"attraction|museum|viewpoint"](${bboxBldg});node["historic"](${bboxBldg}););out geom;`;
 
   let rawData: any = null;
+  let fetchedSource: 'osm' | 'procedural' = 'procedural';
 
-  try {
-    console.log(`[OSM] Fetching map features via secure server proxy...`);
-    const response = await fetch('/api/overpass-proxy', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ query: overpassQuery }),
+  const directMirrors = [
+    'https://overpass.openstreetmap.fr/api/interpreter',
+    'https://lz4.overpass-api.de/api/interpreter',
+    'https://z.overpass-api.de/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter'
+  ];
+
+  // Helper to race mirrors in parallel using direct fetches and CORS proxies as highly resilient fallbacks
+  const raceQuery = (queryText: string, timeoutMs: number): Promise<any> => {
+    const promises: Promise<any>[] = [];
+
+    const baseMirrors = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.openstreetmap.fr/api/interpreter',
+      'https://lz4.overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter'
+    ];
+
+    baseMirrors.forEach((mirror) => {
+      // 1. Direct GET (Bypasses OPTIONS preflight, fast and standard)
+      promises.push((async () => {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const url = `${mirror}?data=${encodeURIComponent(queryText)}`;
+          const res = await fetch(url, { signal: controller.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
+              if (hasRoads) {
+                console.log(`[OSM Client Direct] Winner: ${mirror}`);
+                return json;
+              }
+            }
+          }
+          throw new Error('Direct GET failed');
+        } catch (err) {
+          clearTimeout(tid);
+          throw err;
+        }
+      })());
+
+      // 2. Direct POST (Simple CORS POST bypasses options preflight)
+      promises.push((async () => {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(mirror, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: `data=${encodeURIComponent(queryText)}`,
+            signal: controller.signal,
+          });
+          clearTimeout(tid);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
+              if (hasRoads) {
+                console.log(`[OSM Client Direct POST] Winner: ${mirror}`);
+                return json;
+              }
+            }
+          }
+          throw new Error('Direct POST failed');
+        } catch (err) {
+          clearTimeout(tid);
+          throw err;
+        }
+      })());
+
+      // 3. CORS Proxy Fallback: corsproxy.io (Perfect CORS wrapping)
+      promises.push((async () => {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), timeoutMs + 2000); // Give slightly more time for proxies
+        try {
+          const targetUrl = `${mirror}?data=${encodeURIComponent(queryText)}`;
+          const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`;
+          const res = await fetch(proxyUrl, { signal: controller.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
+              if (hasRoads) {
+                console.log(`[OSM Client CORSProxy.io] Winner: ${mirror}`);
+                return json;
+              }
+            }
+          }
+          throw new Error('corsproxy.io failed');
+        } catch (err) {
+          clearTimeout(tid);
+          throw err;
+        }
+      })());
+
+      // 4. CORS Proxy Fallback: api.allorigins.win (Open-source reliable proxy)
+      promises.push((async () => {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), timeoutMs + 3000);
+        try {
+          const targetUrl = `${mirror}?data=${encodeURIComponent(queryText)}`;
+          const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
+          const res = await fetch(proxyUrl, { signal: controller.signal });
+          clearTimeout(tid);
+          if (res.ok) {
+            const json = await res.json();
+            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
+              if (hasRoads) {
+                console.log(`[OSM Client AllOrigins] Winner: ${mirror}`);
+                return json;
+              }
+            }
+          }
+          throw new Error('api.allorigins.win failed');
+        } catch (err) {
+          clearTimeout(tid);
+          throw err;
+        }
+      })());
     });
 
-    if (response.ok) {
-      const json = await response.json();
-      if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-        rawData = json;
-        console.log(`[OSM] Successfully fetched full map features from server-side proxy`);
-      }
-    } else {
-      console.warn(`[OSM] Full map feature proxy returned status: ${response.status}`);
-    }
+    return Promise.any(promises);
+  };
+
+  // 1. TENTATIVA DIRETA CLIENT-SIDE VIA PARALLEL MIRROR RACE
+  console.log(`[OSM Client] Initiating parallel client-side mirror race...`);
+  try {
+    rawData = await raceQuery(overpassQuery, 8500);
+    fetchedSource = 'osm';
   } catch (err) {
-    console.warn(`[OSM] Failed to fetch via secure proxy:`, err);
+    console.warn('[OSM Client Race] Full query parallel race failed. Trying simple query race...', err);
+    try {
+      const simpleQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["leisure"~"park"](${bbox}););out geom;`;
+      rawData = await raceQuery(simpleQuery, 5000);
+      fetchedSource = 'osm';
+    } catch (simpleErr) {
+      console.warn('[OSM Client Race] Simple query race failed too. Falling back to server proxy...', simpleErr);
+    }
   }
 
-  // SECONDARY FALLBACK: Direct Client-Side Overpass mirrors race if proxy ever returns empty
+  // 2. BACKUP: Se as chamadas diretas do navegador falharem, tenta o Proxy do Servidor
   if (!rawData) {
-    console.log(`[OSM] Attempting direct client-side Overpass mirrors...`);
-    const directMirrors = [
-      'https://overpass.openstreetmap.fr/api/interpreter',
-      'https://z.overpass-api.de/api/interpreter',
-      'https://overpass-api.de/api/interpreter'
-    ];
-    const simpleQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["leisure"~"park"](${bbox}););out geom;`;
+    try {
+      console.log(`[OSM Proxy] Both direct client-side races failed. Requesting server proxy fallback...`);
+      const response = await fetch('/api/overpass-proxy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query: overpassQuery }),
+      });
 
-    for (const mirror of directMirrors) {
-      try {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), 4000);
-        const res = await fetch(mirror, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          },
-          body: `data=${encodeURIComponent(simpleQuery)}`,
-          signal: controller.signal
-        });
-        clearTimeout(tid);
-        if (res.ok) {
-          const json = await res.json();
-          if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-            rawData = json;
-            console.log(`[OSM Direct] Successfully retrieved real OSM roads from ${mirror}`);
-            break;
-          }
+      if (response.ok) {
+        const json = await response.json();
+        if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+          rawData = json;
+          const isProcedural = json.elements.some(
+            (el: any) => el.tags && el.tags.name && (el.tags.name === 'Avenida Imperial' || el.tags.name === 'Rio da Alvorada')
+          );
+          fetchedSource = isProcedural ? 'procedural' : 'osm';
+          console.log(`[OSM Proxy] Received map features from server proxy (Source: ${fetchedSource})`);
         }
-      } catch {
-        // Continue to next mirror
       }
+    } catch (err) {
+      console.warn(`[OSM Proxy] Server proxy endpoint failed:`, err);
     }
   }
 
   const roads: MapRoadSegment[] = [];
   const terrains: MapTerrainPolygon[] = [];
   const buildings: import('../types/map3d').MapBuildingPolygon[] = [];
+  const commercialPOIs: { id: string; name: string; type: string; lat: number; lng: number; rating: number }[] = [];
 
   if (rawData && Array.isArray(rawData.elements)) {
     rawData.elements.forEach((elem: any) => {
+      if (elem.type === 'node' && elem.lat && elem.lon) {
+        const tags = elem.tags || {};
+        if (tags.amenity || tags.shop || tags.tourism || tags.historic) {
+          const ratingSeed = elem.id % 15;
+          const rating = 3.5 + (ratingSeed / 10);
+          commercialPOIs.push({
+            id: `osm_poi_${elem.id}`,
+            name: tags.name || (tags.amenity ? `Estabelecimento ${tags.amenity}` : tags.shop ? `Comércio ${tags.shop}` : 'Ponto Comercial'),
+            type: tags.amenity || tags.shop || tags.tourism || tags.historic || 'comercial',
+            lat: elem.lat,
+            lng: elem.lon,
+            rating: Math.min(5.0, parseFloat(rating.toFixed(1))),
+          });
+        }
+        return;
+      }
+
       if (elem.type !== 'way' || !elem.geometry || elem.geometry.length < 2) return;
 
       const points = elem.geometry.map((pt: any) => ({ lat: pt.lat, lng: pt.lon }));
@@ -534,10 +669,11 @@ export async function fetchMapFeatures(
     roads,
     terrains,
     buildings,
+    commercialPOIs,
     centerLat,
     centerLng,
     radiusMeters,
-    source: rawData ? 'osm' : 'procedural',
+    source: fetchedSource,
     timestamp: Date.now(),
     dominantTerrain: terrains.length > 0 ? terrains[0].category : 'grass',
   };
