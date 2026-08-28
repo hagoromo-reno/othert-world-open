@@ -24,8 +24,12 @@ import { DEFAULT_CHARACTER_APPEARANCE } from '../../data/characterPresets';
 import { BIOMES_INFO } from '../../data/gameData';
 import { calculateCombatLevel, getDistanceMeters } from '../../utils/gameMath';
 import { BiomeType, ResourceNode } from '../../types/game';
-import { build3DMapTerrain, METER_SCALE } from '../../utils/threeMapMeshGenerator';
-import { fetchMapFeatures, detectTerrainAtCoordinates } from '../../utils/osmMapService';
+import { build3DMapTerrain, getTerrainElevationAt, METER_SCALE } from '../../utils/threeMapMeshGenerator';
+import {
+  fetchMapFeatures,
+  detectTerrainAtCoordinates,
+  generateRealMapTileCanvas,
+} from '../../utils/osmMapService';
 import { Map3DMeshGroup, MapFeatureSet } from '../../types/map3d';
 
 interface ThreeWorldSceneProps {
@@ -84,10 +88,17 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const centerDestCamPosRef = useRef<THREE.Vector3>(new THREE.Vector3());
   const centerDestTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
 
+  // Map Anchor Coordinate System (objects are fixed to map, player moves across coordinates)
+  const worldAnchorRef = useRef<{ lat: number; lng: number }>({
+    lat: user?.location.lat || -23.5874,
+    lng: user?.location.lng || -46.6576,
+  });
+  const playerTargetWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+
   // Tracking motion
   const prevLocationRef = useRef<{ lat: number; lng: number }>({
-    lat: user?.location.lat || 0,
-    lng: user?.location.lng || 0,
+    lat: user?.location.lat || -23.5874,
+    lng: user?.location.lng || -46.6576,
   });
   const isMovingRef = useRef<boolean>(false);
   const targetHeadingRef = useRef<number>(0);
@@ -110,27 +121,28 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     return { name: 'Visão Cartográfica', sub: 'Grande Mapa 3D', icon: '🗺️', mode: 'mapa' };
   }, [currentCameraDist]);
 
-  // Center camera smoothly onto player
+  // Center camera smoothly onto player's world position
   const handleCenterOnPlayer = useCallback((presetDistance?: number, presetAngleTopDown: boolean = false) => {
-    if (!cameraRef.current || !controlsRef.current) return;
+    if (!cameraRef.current || !controlsRef.current || !player3DRef.current) return;
 
     const camera = cameraRef.current;
     const controls = controlsRef.current;
+    const playerPos = player3DRef.current.root.position;
 
     isCenteringRef.current = true;
     centerStartTimeRef.current = performance.now();
     centerStartCamPosRef.current.copy(camera.position);
     centerStartTargetRef.current.copy(controls.target);
 
-    centerDestTargetRef.current.set(0, 1.2, 0);
+    centerDestTargetRef.current.set(playerPos.x, 1.2, playerPos.z);
 
     const dist = presetDistance || Math.max(14, controls.getDistance());
     if (presetAngleTopDown) {
       // Top down bird's eye view
-      centerDestCamPosRef.current.set(0, dist * 0.95, dist * 0.3);
+      centerDestCamPosRef.current.set(playerPos.x, dist * 0.95, playerPos.z + dist * 0.3);
     } else {
       // 45 degree isometric perspective
-      centerDestCamPosRef.current.set(0, dist * 0.7, dist * 0.7);
+      centerDestCamPosRef.current.set(playerPos.x, dist * 0.7, playerPos.z + dist * 0.7);
     }
   }, []);
 
@@ -224,8 +236,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     controls.dampingFactor = 0.08;
     controls.minDistance = 6;
     controls.maxDistance = 280;
-    controls.maxPolarAngle = Math.PI / 2 - 0.06; // Prevent going below ground
-    controls.minPolarAngle = 0.05; // Bird's-eye top down
+    controls.maxPolarAngle = Math.PI / 2 - 0.08; // Strictly prevent going below ground
+    controls.minPolarAngle = 0.08; // Bird's-eye top down
     controls.target.set(0, 1.2, 0);
     controls.enablePan = true;
     controls.panSpeed = 1.0;
@@ -254,6 +266,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     // 6. Character 3D Instance
     const initialAppearance = user?.appearance || DEFAULT_CHARACTER_APPEARANCE;
     const player3D = build3DCharacter(initialAppearance);
+    player3D.root.scale.set(2.2, 2.2, 2.2); // Majestic larger scale as requested
     scene.add(player3D.root);
     player3DRef.current = player3D;
 
@@ -318,21 +331,57 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         setCurrentCameraDist(Math.round(currentDist));
       }
 
-      // Animate player model
+      // Animate player model & smooth coordinate travel
       if (player3DRef.current) {
+        const pRoot = player3DRef.current.root;
+        const prevX = pRoot.position.x;
+        const prevZ = pRoot.position.z;
+
+        // Smoothly glide character to real GPS / D-Pad world coordinate position
+        pRoot.position.x = THREE.MathUtils.lerp(pRoot.position.x, playerTargetWorldPosRef.current.x, 0.22);
+        pRoot.position.z = THREE.MathUtils.lerp(pRoot.position.z, playerTargetWorldPosRef.current.z, 0.22);
+        
+        // Anchor player firmly on terrain elevation
+        const playerTerrainY = getTerrainElevationAt(pRoot.position.x, pRoot.position.z, currentBiome);
+        pRoot.position.y = playerTerrainY;
+
+        const walkDelta = Math.hypot(pRoot.position.x - prevX, pRoot.position.z - prevZ);
+        const isWalking = walkDelta > 0.003 || isMovingRef.current;
+
         player3DRef.current.animate(
           delta,
-          isMovingRef.current,
+          isWalking,
           Boolean(activeGatheringNode)
         );
 
-        // Smooth character rotation towards target heading
-        currentHeadingRef.current = THREE.MathUtils.lerp(
-          currentHeadingRef.current,
-          targetHeadingRef.current,
-          0.15
-        );
-        player3DRef.current.root.rotation.y = currentHeadingRef.current;
+        // Smooth character rotation towards target heading (shortest angle interpolation)
+        let angleDiff = (targetHeadingRef.current - currentHeadingRef.current) % (Math.PI * 2);
+        if (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+        if (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+        currentHeadingRef.current += angleDiff * 0.22;
+        pRoot.rotation.y = currentHeadingRef.current;
+
+        // Smooth dynamic camera tracking: follow player across coordinates
+        if (!isCenteringRef.current && isWalking) {
+          const dx = pRoot.position.x - controls.target.x;
+          const dz = pRoot.position.z - controls.target.z;
+          if (Math.abs(dx) > 0.0001 || Math.abs(dz) > 0.0001) {
+            controls.target.x += dx * 0.15;
+            controls.target.z += dz * 0.15;
+            camera.position.x += dx * 0.15;
+            camera.position.z += dz * 0.15;
+          }
+        }
+      }
+
+      // STRICT Ground Collision: Prevent camera from ever dipping below the 3D ground plane
+      const camGroundElev = getTerrainElevationAt(camera.position.x, camera.position.z, currentBiome);
+      const minCameraAltitude = camGroundElev + 1.25;
+      if (camera.position.y < minCameraAltitude) {
+        camera.position.y = minCameraAltitude;
+      }
+      if (controls.target.y < camGroundElev + 0.4) {
+        controls.target.y = camGroundElev + 0.8;
       }
 
       // Animate 3D Reconstructed Map (Water Ripples, Plant Sway)
@@ -408,19 +457,21 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         lng
       );
 
-      // Only re-fetch and rebuild if player moved > 100m or force reload
-      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 100) {
+      // Only re-fetch and rebuild if player moved > 250m or force reload
+      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 250) {
         return;
       }
 
       setIsLoadingMap(true);
       lastMapFetchCoordRef.current = { lat, lng };
+      worldAnchorRef.current = { lat, lng };
 
       try {
-        const features = await fetchMapFeatures(lat, lng, 500, currentBiome);
+        // Fetch real OSM vector features (roads, buildings, parks, water)
+        const features = await fetchMapFeatures(lat, lng, 650, currentBiome);
         setFeatureSet(features);
 
-        // Build 3D Meshes for Terrain, Roads, Water & Parks
+        // Build stylized 3D Meshes for Terrain, Extruded Buildings, Roads, Water & Foliage
         if (sceneRef.current) {
           if (map3DMeshRef.current) {
             sceneRef.current.remove(map3DMeshRef.current.group);
@@ -430,6 +481,16 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           const map3DGroup = build3DMapTerrain(features, lat, lng, currentBiome);
           sceneRef.current.add(map3DGroup.group);
           map3DMeshRef.current = map3DGroup;
+
+          // Calculate exact physical width of the 3D ground plane in meters to ensure perfect 1-to-1 texture alignment
+          const planePhysicalSpan = Math.max(features.radiusMeters * 3.4, 750);
+
+          // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping
+          generateRealMapTileCanvas(lat, lng, planePhysicalSpan, currentBiome, features).then((tileCanvas) => {
+            if (map3DMeshRef.current) {
+              map3DMeshRef.current.updateGroundTexture(tileCanvas);
+            }
+          });
         }
 
         // Detect initial terrain under player
@@ -450,16 +511,33 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     loadMapReconstruction(user.location.lat, user.location.lng);
   }, [user?.location.lat, user?.location.lng, loadMapReconstruction]);
 
-  // Update Movement Heading & Current Terrain Detection when Location Changes
+  // Update Player World Coordinate Position & Heading when Location Changes
   useEffect(() => {
     if (!user) return;
+    const rad = Math.PI / 180;
+    const anchorLat = worldAnchorRef.current.lat || user.location.lat;
+    const anchorLng = worldAnchorRef.current.lng || user.location.lng;
+
+    const dLngMeters = (user.location.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
+    const dLatMeters = (user.location.lat - anchorLat) * 111000;
+
+    const targetX = dLngMeters * METER_SCALE;
+    const targetZ = -dLatMeters * METER_SCALE;
+    playerTargetWorldPosRef.current.set(targetX, 0, targetZ);
+
     const prev = prevLocationRef.current;
     const dLat = user.location.lat - prev.lat;
     const dLng = user.location.lng - prev.lng;
 
-    if (Math.abs(dLat) > 0.000001 || Math.abs(dLng) > 0.000001) {
+    if (Math.abs(dLat) > 0.0000005 || Math.abs(dLng) > 0.0000005) {
       isMovingRef.current = true;
-      const angle = Math.atan2(dLng, dLat);
+      
+      // Calculate delta in 3D world space (where -Z is North, +Z is South, +X is East, -X is West)
+      const dxMeters = dLng * 111320 * Math.cos(anchorLat * rad);
+      const dzMeters = -dLat * 111000;
+      
+      // Character default forward facing vector is +Z, so heading angle is Math.atan2(dx, dz)
+      const angle = Math.atan2(dxMeters, dzMeters);
       targetHeadingRef.current = angle;
 
       // Update current terrain detection
@@ -470,14 +548,14 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
       const timer = setTimeout(() => {
         isMovingRef.current = false;
-      }, 400);
+      }, 350);
 
       prevLocationRef.current = { lat: user.location.lat, lng: user.location.lng };
       return () => clearTimeout(timer);
     }
   }, [user?.location.lat, user?.location.lng, featureSet]);
 
-  // Sync and Position 3D Resource Nodes & Dungeons in Scene
+  // Sync and Position 3D Resource Nodes & Dungeons fixed to the Map Coordinates
   useEffect(() => {
     if (!sceneRef.current || !user) return;
     const scene = sceneRef.current;
@@ -485,6 +563,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     const currentDungMap = dungeons3DMapRef.current;
 
     const rad = Math.PI / 180;
+    const anchorLat = worldAnchorRef.current.lat || user.location.lat;
+    const anchorLng = worldAnchorRef.current.lng || user.location.lng;
     const playerLat = user.location.lat;
     const playerLng = user.location.lng;
 
@@ -499,10 +579,10 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       }
     });
 
-    // Add or reposition existing
+    // Add or position existing at fixed map coordinates relative to map center
     nodes.forEach((node) => {
-      const dLngMeters = (node.lng - playerLng) * 111320 * Math.cos(playerLat * rad);
-      const dLatMeters = (node.lat - playerLat) * 111000;
+      const dLngMeters = (node.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
+      const dLatMeters = (node.lat - anchorLat) * 111000;
 
       const posX = dLngMeters * METER_SCALE;
       const posZ = -dLatMeters * METER_SCALE;
@@ -517,11 +597,11 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         currentNodesMap.set(node.id, nodeObj);
       }
 
-      nodeObj.group.position.set(posX, 0, posZ);
+      nodeObj.group.position.set(posX, getTerrainElevationAt(posX, posZ, currentBiome), posZ);
       nodeObj.rangeCircle.visible = isWithinRange;
     });
 
-    // Update Dungeons
+    // Update Dungeons at fixed map coordinates relative to map center
     const activeDungIds = new Set(dungeons.map((d) => d.id));
     currentDungMap.forEach((obj, id) => {
       if (!activeDungIds.has(id)) {
@@ -532,8 +612,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     });
 
     dungeons.forEach((dung) => {
-      const dLngMeters = (dung.lng - playerLng) * 111320 * Math.cos(playerLat * rad);
-      const dLatMeters = (dung.lat - playerLat) * 111000;
+      const dLngMeters = (dung.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
+      const dLatMeters = (dung.lat - anchorLat) * 111000;
 
       const posX = dLngMeters * METER_SCALE;
       const posZ = -dLatMeters * METER_SCALE;
@@ -545,7 +625,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         currentDungMap.set(dung.id, dungObj);
       }
 
-      dungObj.group.position.set(posX, 0, posZ);
+      dungObj.group.position.set(posX, getTerrainElevationAt(posX, posZ, currentBiome), posZ);
     });
   }, [nodes, dungeons, user?.location.lat, user?.location.lng, currentBiome]);
 
@@ -637,154 +717,120 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         className="w-full h-full cursor-grab active:cursor-grabbing"
       />
 
-      {/* Top HUD: Biome & Reconstructed Map Status Bar */}
-      <div className="absolute top-3 left-3 right-3 z-10 max-w-xl mx-auto space-y-2 pointer-events-auto">
-        <div className="bg-stone-900/95 backdrop-blur-md border border-amber-800/60 rounded-2xl p-2.5 sm:p-3 shadow-2xl flex items-center justify-between gap-2.5 text-stone-100">
-          <div className="flex items-center gap-2.5 min-w-0">
+      {/* Top HUD: Sleek Minimalist Floating Island */}
+      <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-20 max-w-md mx-auto pointer-events-auto">
+        <div className="bg-stone-950/80 backdrop-blur-md border border-stone-800/80 rounded-full px-3 py-1.5 shadow-xl flex items-center justify-between gap-2 text-stone-100">
+          {/* Biome & Terrain Spot */}
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shadow-inner flex-shrink-0"
-              style={{ backgroundColor: biomeInfo.color + '30', border: `1.5px solid ${biomeInfo.color}` }}
+              className="w-6 h-6 rounded-full flex items-center justify-center shadow-inner flex-shrink-0"
+              style={{ backgroundColor: biomeInfo.color + '30', border: `1px solid ${biomeInfo.color}` }}
             >
-              <Sparkles className="w-5 h-5" style={{ color: biomeInfo.color }} />
+              <Sparkles className="w-3.5 h-3.5" style={{ color: biomeInfo.color }} />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-400 font-medieval truncate">
-                  {biomeInfo.name}
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-mono font-bold">
-                  {isLoadingMap ? 'Carregando...' : 'Mapa 3D'}
-                </span>
-              </div>
-              <p className="text-[10px] sm:text-[11px] text-stone-400 truncate flex items-center gap-1">
-                <Route className="w-3 h-3 text-amber-400 inline" />
-                <span>{featureSet?.roads.length || 0} Vias</span>
-                <span>•</span>
-                <Trees className="w-3 h-3 text-emerald-400 inline" />
-                <span>{featureSet?.terrains.length || 0} Zonas</span>
-              </p>
+            <div className="min-w-0 flex items-center gap-1.5 truncate">
+              <span className="text-xs font-bold text-amber-300 truncate font-medieval">
+                {biomeInfo.name}
+              </span>
+              <span className="text-stone-500 text-[10px] hidden xs:inline">•</span>
+              <span className="text-[10px] text-stone-400 truncate hidden xs:inline">
+                {terrainInfo.terrain === 'road'
+                  ? 'Estrada de Terra / Trilha'
+                  : terrainInfo.terrain === 'water' || terrainInfo.terrain === 'river' || terrainInfo.terrain === 'lake'
+                  ? 'Rio / Área de Águas'
+                  : terrainInfo.terrain === 'park' || terrainInfo.terrain === 'forest' || terrainInfo.terrain === 'grass'
+                  ? 'Bosque / Floresta Densa'
+                  : terrainInfo.terrain === 'urban' || terrainInfo.terrain === 'residential'
+                  ? 'Mina de Rochas / Pedreira'
+                  : 'Campos de Exploração'}
+              </span>
             </div>
           </div>
 
-          {/* Top Control Buttons */}
+          {/* Quick Info & Refresh */}
           <div className="flex items-center gap-1.5 flex-shrink-0">
+            <span className="text-[9px] font-mono font-bold text-amber-400 bg-amber-950/70 px-1.5 py-0.5 rounded border border-amber-600/40">
+              {zoomStageInfo.icon} {Math.round(currentCameraDist)}m
+            </span>
+
             <button
               onClick={() => user && loadMapReconstruction(user.location.lat, user.location.lng, true)}
               disabled={isLoadingMap}
-              className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 border border-stone-700 text-stone-300 hover:text-amber-400 transition cursor-pointer disabled:opacity-50"
-              title="Recarregar Mapa 3D"
+              className="p-1 rounded-full text-stone-400 hover:text-amber-400 hover:bg-stone-800/80 transition cursor-pointer active:scale-95 disabled:opacity-50"
+              title="Recarregar Terreno 3D"
             >
-              <RefreshCw className={`w-4 h-4 ${isLoadingMap ? 'animate-spin text-amber-400' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMap ? 'animate-spin text-amber-400' : ''}`} />
             </button>
-
-            <button
-              onClick={onOpenCustomizer}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-stone-950 text-xs font-black shadow-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-              title="Personalizar Boneco 3D"
-            >
-              <User className="w-4 h-4" />
-              <span className="hidden sm:inline">Customizar 3D</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Current Terrain & Road Badge */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-stone-950/85 backdrop-blur-md border border-stone-800 text-[11px] shadow-lg">
-          <div className="flex items-center gap-2 truncate">
-            {terrainInfo.terrain === 'road' ? (
-              <Route className="w-3.5 h-3.5 text-yellow-400 flex-shrink-0" />
-            ) : terrainInfo.terrain === 'water' || terrainInfo.terrain === 'river' || terrainInfo.terrain === 'lake' ? (
-              <Droplets className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-            ) : terrainInfo.terrain === 'park' || terrainInfo.terrain === 'forest' ? (
-              <Trees className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-            ) : (
-              <Compass className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-            )}
-            <span className="text-stone-300 font-medium truncate">
-              Posição:{' '}
-              <strong className="text-amber-300 font-bold">
-                {terrainInfo.name || terrainInfo.description}
-              </strong>
-            </span>
-          </div>
-
-          {/* Current Altitude/Zoom Badge */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-bold text-amber-400 bg-amber-950/80 px-2 py-0.5 rounded border border-amber-600/60 font-mono whitespace-nowrap">
-              {zoomStageInfo.icon} {Math.round(currentCameraDist)}m
-            </span>
           </div>
         </div>
       </div>
 
-      {/* Floating 3D Map Controls Suite (Right Side) */}
-      <div className="absolute top-28 right-3 z-20 flex flex-col items-center gap-2 pointer-events-auto">
+      {/* Floating 3D Map Controls Suite (Compact Right Side) */}
+      <div className="absolute top-14 right-2 sm:right-4 z-20 flex flex-col items-center gap-1.5 pointer-events-auto">
         {/* Centralizar Câmera no Jogador */}
         <button
           onClick={() => handleCenterOnPlayer()}
-          className="p-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-black shadow-2xl transition active:scale-95 cursor-pointer flex flex-col items-center gap-0.5"
+          className="w-9 h-9 rounded-full bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-stone-950 font-black shadow-xl transition active:scale-90 cursor-pointer flex items-center justify-center"
           title="Centralizar Câmera no Jogador"
         >
           <Crosshair className="w-5 h-5" />
-          <span className="text-[8px] font-black uppercase tracking-tighter">Centro</span>
         </button>
 
         {/* Reset North Compass */}
         <button
           onClick={handleResetNorth}
-          className="p-2 rounded-xl bg-stone-900/95 hover:bg-stone-800 border border-stone-700 text-stone-300 hover:text-amber-400 shadow-xl transition active:scale-95 cursor-pointer flex flex-col items-center"
+          className="w-8 h-8 rounded-full bg-stone-900/80 hover:bg-stone-800 border border-stone-700/70 text-stone-300 hover:text-amber-400 shadow-lg backdrop-blur-sm transition active:scale-90 cursor-pointer flex items-center justify-center text-[10px] font-black text-amber-300"
           title="Alinhar ao Norte"
         >
-          <Compass className="w-4 h-4" />
-          <span className="text-[8px] font-black text-amber-300">N</span>
+          N
         </button>
 
         {/* Zoom In (+) */}
         <button
           onClick={() => handleZoomDelta(-18)}
-          className="p-2.5 rounded-xl bg-stone-900/95 hover:bg-stone-800 border border-stone-700 text-stone-200 shadow-xl transition active:scale-95 cursor-pointer hover:text-amber-400"
-          title="Aproximar Zoom (+)"
+          className="w-8 h-8 rounded-full bg-stone-900/80 hover:bg-stone-800 border border-stone-700/70 text-stone-200 shadow-lg backdrop-blur-sm transition active:scale-90 cursor-pointer flex items-center justify-center hover:text-amber-400"
+          title="Aproximar (+)"
         >
-          <ZoomIn className="w-4 h-4" />
+          <ZoomIn className="w-3.5 h-3.5" />
         </button>
 
         {/* Zoom Out (-) */}
         <button
           onClick={() => handleZoomDelta(18)}
-          className="p-2.5 rounded-xl bg-stone-900/95 hover:bg-stone-800 border border-stone-700 text-stone-200 shadow-xl transition active:scale-95 cursor-pointer hover:text-amber-400"
-          title="Afastar Zoom (-)"
+          className="w-8 h-8 rounded-full bg-stone-900/80 hover:bg-stone-800 border border-stone-700/70 text-stone-200 shadow-lg backdrop-blur-sm transition active:scale-90 cursor-pointer flex items-center justify-center hover:text-amber-400"
+          title="Afastar (-)"
         >
-          <ZoomOut className="w-4 h-4" />
+          <ZoomOut className="w-3.5 h-3.5" />
         </button>
 
-        {/* Quick Zoom Mode Presets */}
-        <div className="flex flex-col gap-1 bg-stone-950/90 border border-stone-800 rounded-xl p-1 shadow-lg">
+        {/* View Mode Presets (Compact Pill) */}
+        <div className="flex flex-col bg-stone-950/80 backdrop-blur-md border border-stone-800 rounded-full p-0.5 shadow-lg mt-0.5">
           <button
             onClick={() => handleSetZoomPreset('solo')}
-            className={`px-2 py-1 rounded text-[10px] font-bold transition cursor-pointer ${
+            className={`w-7 h-7 rounded-full text-xs font-bold transition flex items-center justify-center cursor-pointer ${
               zoomStageInfo.mode === 'solo' ? 'bg-amber-500 text-stone-950 shadow' : 'text-stone-400 hover:text-stone-200'
             }`}
-            title="Modo Terceira Pessoa"
+            title="Modo Terceira Pessoa (Solo)"
           >
-            Solo
+            👤
           </button>
           <button
             onClick={() => handleSetZoomPreset('tatico')}
-            className={`px-2 py-1 rounded text-[10px] font-bold transition cursor-pointer ${
+            className={`w-7 h-7 rounded-full text-xs font-bold transition flex items-center justify-center cursor-pointer ${
               zoomStageInfo.mode === 'tatico' ? 'bg-amber-500 text-stone-950 shadow' : 'text-stone-400 hover:text-stone-200'
             }`}
             title="Modo Tático Isométrico"
           >
-            Tático
+            ⚔️
           </button>
           <button
             onClick={() => handleSetZoomPreset('mapa')}
-            className={`px-2 py-1 rounded text-[10px] font-bold transition cursor-pointer ${
+            className={`w-7 h-7 rounded-full text-xs font-bold transition flex items-center justify-center cursor-pointer ${
               zoomStageInfo.mode === 'mapa' ? 'bg-amber-500 text-stone-950 shadow' : 'text-stone-400 hover:text-stone-200'
             }`}
             title="Modo Visão Cartográfica Geral"
           >
-            Mapa
+            🗺️
           </button>
         </div>
       </div>

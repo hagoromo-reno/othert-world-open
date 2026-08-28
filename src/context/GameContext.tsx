@@ -19,6 +19,7 @@ import {
   getDistanceMeters,
   getLevelFromXp,
   getXpForLevel,
+  getBiomeAtLocation,
 } from '../utils/gameMath';
 import { sound } from '../utils/audioSynth';
 import {
@@ -28,6 +29,7 @@ import {
 } from '../data/gameData';
 import { DEFAULT_CHARACTER_APPEARANCE } from '../data/characterPresets';
 import { generateLocalWorldNodes } from '../utils/worldGenerator';
+import { fetchMapFeatures } from '../utils/osmMapService';
 
 interface LevelUpNotification {
   skill: SkillType;
@@ -52,6 +54,8 @@ interface GameContextType {
   activeGatheringNode: ResourceNode | null;
   isGpsActive: boolean;
   gpsAccuracy: number | null;
+  realGpsCoord: { lat: number; lng: number } | null;
+  hasMovedVirtually: boolean;
   isJoystickEnabled: boolean;
   isMuted: boolean;
   levelUpModal: LevelUpNotification | null;
@@ -68,6 +72,7 @@ interface GameContextType {
   setIsCustomizerOpen: (open: boolean) => void;
   updateCharacterAppearance: (appearance: CharacterAppearance) => void;
   movePlayerByDelta: (deltaLat: number, deltaLng: number) => void;
+  returnToGps: () => void;
   teleportToBiome: (biome: BiomeType) => void;
   selectNode: (node: ResourceNode | null) => void;
   selectDungeon: (dungeon: Dungeon | null) => void;
@@ -157,6 +162,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Settings
   const [isGpsActive, setIsGpsActive] = useState<boolean>(false);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [realGpsCoord, setRealGpsCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [hasMovedVirtually, setHasMovedVirtually] = useState<boolean>(false);
+  const hasMovedVirtuallyRef = useRef(false);
+  useEffect(() => {
+    hasMovedVirtuallyRef.current = hasMovedVirtually;
+  }, [hasMovedVirtually]);
   const [isJoystickEnabled, setIsJoystickEnabled] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'3d' | 'map'>('3d');
@@ -193,14 +204,50 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem(MARKET_STORAGE_KEY, JSON.stringify(marketListings));
   }, [marketListings]);
 
-  // Regenerate world when user location shifts significantly
+  // Keep track of the last coordinates where world nodes were generated
+  const lastWorldGenCoordRef = useRef<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
+
+  // Regenerate world only when user location shifts significantly (> 200m) or initial load
   useEffect(() => {
     if (!user) return;
     const { lat, lng } = user.location;
-    const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng);
-    setNodes(newNodes);
-    setDungeons(newDungeons);
-    setCurrentBiome(newBiome);
+    
+    const distMoved = getDistanceMeters(
+      lastWorldGenCoordRef.current.lat,
+      lastWorldGenCoordRef.current.lng,
+      lat,
+      lng
+    );
+
+    // If already generated and moved less than 200m, keep objects completely stable
+    if (lastWorldGenCoordRef.current.lat !== 0 && distMoved < 200) {
+      return;
+    }
+
+    lastWorldGenCoordRef.current = { lat, lng };
+    let isCancelled = false;
+    const calculatedBiome = getBiomeAtLocation(lat, lng);
+
+    fetchMapFeatures(lat, lng, 650, calculatedBiome)
+      .then((features) => {
+        if (isCancelled) return;
+        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 450, features);
+        setNodes(newNodes);
+        setDungeons(newDungeons);
+        setCurrentBiome(newBiome);
+      })
+      .catch((err) => {
+        console.warn('Failed to fetch features for node snapping, falling back to procedural:', err);
+        if (isCancelled) return;
+        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 450);
+        setNodes(newNodes);
+        setDungeons(newDungeons);
+        setCurrentBiome(newBiome);
+      });
+
+    return () => {
+      isCancelled = true;
+    };
   }, [user?.location.lat, user?.location.lng]);
 
   // Real Geolocation Tracking
@@ -213,14 +260,25 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsGpsActive(true);
       setGpsAccuracy(Math.round(pos.coords.accuracy));
       
+      const geoLat = pos.coords.latitude;
+      const geoLng = pos.coords.longitude;
+      
+      setRealGpsCoord({ lat: geoLat, lng: geoLng });
+
       setUser((prev) => {
         if (!prev) return prev;
-        const dist = getDistanceMeters(prev.location.lat, prev.location.lng, pos.coords.latitude, pos.coords.longitude);
+        
+        // If user is actively moving virtually, do NOT teleport back!
+        if (hasMovedVirtuallyRef.current) {
+          return prev;
+        }
+
+        const dist = getDistanceMeters(prev.location.lat, prev.location.lng, geoLat, geoLng);
         return {
           ...prev,
           location: {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
+            lat: geoLat,
+            lng: geoLng,
             accuracy: pos.coords.accuracy,
             heading: pos.coords.heading || prev.location.heading || 0,
           },
@@ -357,6 +415,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Move player via virtual joystick
   const movePlayerByDelta = useCallback((deltaLat: number, deltaLng: number) => {
+    setHasMovedVirtually(true);
     setUser((prev) => {
       if (!prev) return null;
       const newLat = prev.location.lat + deltaLat;
@@ -377,6 +436,27 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     });
   }, []);
+
+  // Return character to real physical GPS coordinate position
+  const returnToGps = useCallback(() => {
+    if (realGpsCoord) {
+      setUser((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          location: {
+            ...prev.location,
+            lat: realGpsCoord.lat,
+            lng: realGpsCoord.lng,
+          },
+        };
+      });
+      setHasMovedVirtually(false);
+      showToast('Retornando ao GPS real...');
+    } else {
+      showToast('Aguardando sinal do GPS para retornar.');
+    }
+  }, [realGpsCoord, showToast]);
 
   // Teleport to Biome coordinate presets
   const teleportToBiome = useCallback((biome: BiomeType) => {
@@ -1025,6 +1105,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeGatheringNode,
         isGpsActive,
         gpsAccuracy,
+        realGpsCoord,
+        hasMovedVirtually,
         isJoystickEnabled,
         isMuted,
         levelUpModal,
@@ -1039,6 +1121,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsCustomizerOpen,
         updateCharacterAppearance,
         movePlayerByDelta,
+        returnToGps,
         teleportToBiome,
         selectNode,
         selectDungeon,

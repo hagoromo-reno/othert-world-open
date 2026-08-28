@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Map,
   Trophy,
@@ -14,6 +14,8 @@ import {
   Zap,
   User,
   Layers,
+  Settings,
+  X,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { calculateCombatLevel, calculateTotalLevel, formatGold } from '../../utils/gameMath';
@@ -36,6 +38,24 @@ export const GameNavBar: React.FC<{
     setIsCustomizerOpen,
   } = useGame();
 
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Close menu on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setIsMenuOpen(false);
+      }
+    };
+    if (isMenuOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isMenuOpen]);
+
   if (!user) return null;
 
   const totalLevel = calculateTotalLevel(user.skills);
@@ -43,171 +63,259 @@ export const GameNavBar: React.FC<{
 
   return (
     <>
-      {/* Top Main Bar */}
-      <header className="h-14 bg-stone-950/95 border-b border-amber-800/50 px-3 sm:px-6 flex items-center justify-between z-30 flex-shrink-0">
-        {/* Left: Brand & Player Level Badge */}
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2 cursor-pointer" onClick={() => setIsCustomizerOpen(true)}>
+      {/* Top Main Bar - Mobile-First Minimalist Glass HUD */}
+      <header className="h-12 sm:h-14 bg-stone-950/90 backdrop-blur-md border-b border-amber-900/40 px-3 sm:px-6 flex items-center justify-between z-30 flex-shrink-0 relative">
+        {/* Left: Player Avatar & Level Pill */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsCustomizerOpen(true)}
+            className="flex items-center gap-2 group cursor-pointer text-left active:scale-95 transition"
+            title="Personalizar Personagem 3D"
+          >
             <div className="relative">
               <img
                 src={user.avatarUrl}
                 alt={user.displayName}
-                className="w-9 h-9 rounded-lg border border-amber-500 bg-stone-900 object-cover shadow"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border-1.5 border-amber-500/80 bg-stone-900 object-cover shadow-md"
               />
-              <span className="absolute -bottom-1 -right-1 p-0.5 rounded bg-amber-500 text-stone-950 text-[9px] font-black">
-                3D
+              <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.2 rounded-full bg-amber-500 text-stone-950 text-[8px] font-black leading-tight shadow">
+                Lv.{combatLevel}
               </span>
             </div>
             <div className="hidden sm:block">
-              <h1 className="text-xs font-extrabold font-medieval text-amber-400 leading-tight flex items-center gap-1.5">
+              <h1 className="text-xs font-extrabold text-amber-300 leading-none truncate max-w-[120px]">
                 {user.displayName}
-                <span className="text-[9px] px-1 py-0.2 rounded bg-amber-950 border border-amber-600 text-amber-300 font-sans font-bold">
-                  {user.appearance?.gender || 'Aventureiro'}
-                </span>
               </h1>
-              <div className="flex items-center gap-2 text-[10px] text-stone-400 font-mono">
-                <span className="text-amber-400 font-bold">Total: {totalLevel}</span>
-                <span>•</span>
-                <span className="text-rose-400 font-bold">Combate: {combatLevel}</span>
-              </div>
+              <span className="text-[10px] text-stone-400 font-mono">
+                Total: {totalLevel}
+              </span>
             </div>
-          </div>
-        </div>
-
-        {/* Center: HP & Stamina Micro-Vitals */}
-        <div className="flex items-center gap-2 sm:gap-4 bg-stone-900/90 px-3 py-1 rounded-xl border border-stone-800 text-xs font-mono">
-          <div className="flex items-center gap-1 text-rose-400">
-            <Heart className="w-3.5 h-3.5 fill-rose-500" />
-            <span>{user.hp}/{user.maxHp}</span>
-          </div>
-          <div className="flex items-center gap-1 text-amber-400">
-            <Zap className="w-3.5 h-3.5 fill-amber-500" />
-            <span>{user.stamina}/{user.maxStamina}</span>
-          </div>
-          <div className="hidden sm:flex items-center gap-1 text-yellow-400 font-bold">
-            <Coins className="w-3.5 h-3.5" />
-            <span>{formatGold(user.gold)} GP</span>
-          </div>
-        </div>
-
-        {/* Right: Controls & Toggles */}
-        <div className="flex items-center gap-1.5">
-          {/* 3D Customizer Quick Button */}
-          <button
-            onClick={() => setIsCustomizerOpen(true)}
-            className="px-2 py-1 rounded-lg bg-gradient-to-r from-amber-500/20 to-yellow-500/20 hover:from-amber-500/30 hover:to-yellow-500/30 border border-amber-500/60 text-amber-300 text-xs font-bold flex items-center gap-1 transition active:scale-95 cursor-pointer"
-            title="Customizar Personagem 3D"
-          >
-            <User className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden md:inline text-[10px]">Boneco 3D</span>
           </button>
+        </div>
 
-          {/* 3D / 2D View Mode Toggle */}
+        {/* Center: Clean Vital Bars (HP & Stamina) */}
+        <div className="flex items-center gap-1.5 sm:gap-3 bg-stone-900/80 px-2.5 py-1 rounded-full border border-stone-800/80 text-[11px] font-mono shadow-inner">
+          <div className="flex items-center gap-1 text-rose-400">
+            <Heart className="w-3 h-3 fill-rose-500 text-rose-500" />
+            <span className="font-bold">{user.hp}</span>
+            <span className="text-stone-500 text-[9px] hidden xs:inline">/{user.maxHp}</span>
+          </div>
+          <div className="w-px h-3 bg-stone-700/60" />
+          <div className="flex items-center gap-1 text-amber-400">
+            <Zap className="w-3 h-3 fill-amber-500 text-amber-500" />
+            <span className="font-bold">{user.stamina}</span>
+            <span className="text-stone-500 text-[9px] hidden xs:inline">/{user.maxStamina}</span>
+          </div>
+          <div className="w-px h-3 bg-stone-700/60 hidden sm:block" />
+          <div className="hidden sm:flex items-center gap-1 text-yellow-400 font-bold">
+            <Coins className="w-3 h-3" />
+            <span>{formatGold(user.gold)}</span>
+          </div>
+        </div>
+
+        {/* Right: Quick View Switcher & Settings Menu */}
+        <div className="flex items-center gap-1.5">
+          {/* 3D / 2D Quick Switcher */}
           {activeTab === 'map' && (
             <button
               onClick={() => setViewMode(viewMode === '3d' ? 'map' : '3d')}
-              className={`p-2 rounded-lg text-xs transition border cursor-pointer ${
+              className={`px-2 py-1 rounded-lg text-xs font-bold transition border flex items-center gap-1 cursor-pointer active:scale-95 ${
                 viewMode === '3d'
-                  ? 'bg-amber-950 border-amber-600 text-amber-300'
-                  : 'bg-stone-900 border-stone-800 text-stone-400'
+                  ? 'bg-amber-500/20 border-amber-500/70 text-amber-300'
+                  : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-stone-200'
               }`}
-              title={viewMode === '3d' ? 'Alternar para Mapa 2D' : 'Alternar para Mundo 3D'}
+              title={viewMode === '3d' ? 'Mudar para Mapa 2D' : 'Mudar para Mundo 3D'}
             >
-              <Layers className="w-4 h-4" />
+              {viewMode === '3d' ? (
+                <>
+                  <Sparkles className="w-3 h-3 text-amber-400" />
+                  <span className="text-[10px] font-black">3D</span>
+                </>
+              ) : (
+                <>
+                  <Layers className="w-3 h-3 text-stone-400" />
+                  <span className="text-[10px]">2D</span>
+                </>
+              )}
             </button>
           )}
 
-          <button
-            onClick={toggleJoystick}
-            className={`p-2 rounded-lg text-xs transition border cursor-pointer ${
-              isJoystickEnabled
-                ? 'bg-amber-950 border-amber-600 text-amber-300'
-                : 'bg-stone-900 border-stone-800 text-stone-500'
-            }`}
-            title="Ativar/Desativar Joystick Virtual"
-          >
-            <Compass className="w-4 h-4" />
-          </button>
+          {/* Settings & Extras Menu Button */}
+          <div className="relative" ref={menuRef}>
+            <button
+              onClick={() => setIsMenuOpen(!isMenuOpen)}
+              className={`p-1.5 sm:p-2 rounded-lg border transition cursor-pointer active:scale-95 ${
+                isMenuOpen
+                  ? 'bg-amber-500 text-stone-950 border-amber-400'
+                  : 'bg-stone-900/90 border-stone-800 text-stone-300 hover:text-amber-400'
+              }`}
+              title="Menu e Opções"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
 
-          <button
-            onClick={toggleMute}
-            className="p-2 rounded-lg bg-stone-900 border border-stone-800 text-stone-400 hover:text-stone-200 transition cursor-pointer"
-            title="Alternar Áudio Retro"
-          >
-            {isMuted ? <VolumeX className="w-4 h-4 text-stone-500" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
-          </button>
+            {/* Quick Menu Dropdown */}
+            {isMenuOpen && (
+              <div className="absolute right-0 top-full mt-2 w-56 bg-stone-900/95 backdrop-blur-xl border border-amber-800/60 rounded-2xl p-2 shadow-2xl z-50 animate-in fade-in slide-in-from-top-2 text-stone-200">
+                <div className="flex items-center justify-between px-2 py-1 border-b border-stone-800 pb-1.5 mb-1">
+                  <span className="text-[11px] font-extrabold text-amber-400 uppercase tracking-wider">
+                    Opções Rápidas
+                  </span>
+                  <button
+                    onClick={() => setIsMenuOpen(false)}
+                    className="p-1 rounded text-stone-400 hover:text-stone-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
 
-          <button
-            onClick={logout}
-            className="p-2 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-800 text-stone-400 hover:text-stone-200 transition cursor-pointer"
-            title="Sair da Conta"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+                <div className="space-y-1">
+                  {/* Customizer */}
+                  <button
+                    onClick={() => {
+                      setIsCustomizerOpen(true);
+                      setIsMenuOpen(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold hover:bg-stone-800 flex items-center justify-between text-amber-300 transition"
+                  >
+                    <span className="flex items-center gap-2">
+                      <User className="w-4 h-4 text-amber-400" />
+                      Aparência do Avatar 3D
+                    </span>
+                  </button>
+
+                  {/* D-Pad Toggle */}
+                  <button
+                    onClick={toggleJoystick}
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold hover:bg-stone-800 flex items-center justify-between transition"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-amber-400" />
+                      Controle Virtual (D-Pad)
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        isJoystickEnabled
+                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-600/50'
+                          : 'bg-stone-800 text-stone-400'
+                      }`}
+                    >
+                      {isJoystickEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  {/* Sound Mute */}
+                  <button
+                    onClick={toggleMute}
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold hover:bg-stone-800 flex items-center justify-between transition"
+                  >
+                    <span className="flex items-center gap-2">
+                      {isMuted ? (
+                        <VolumeX className="w-4 h-4 text-stone-400" />
+                      ) : (
+                        <Volume2 className="w-4 h-4 text-amber-400" />
+                      )}
+                      Efeitos Sonoros
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        !isMuted
+                          ? 'bg-emerald-950 text-emerald-400 border border-emerald-600/50'
+                          : 'bg-stone-800 text-stone-400'
+                      }`}
+                    >
+                      {!isMuted ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  {/* Gold Info on Mobile */}
+                  <div className="px-2.5 py-1.5 rounded-xl bg-stone-950/60 border border-stone-800/80 flex items-center justify-between text-xs sm:hidden">
+                    <span className="text-stone-400 flex items-center gap-1.5">
+                      <Coins className="w-3.5 h-3.5 text-yellow-400" />
+                      Ouro (GP):
+                    </span>
+                    <span className="font-bold text-yellow-400 font-mono">
+                      {formatGold(user.gold)}
+                    </span>
+                  </div>
+
+                  <div className="border-t border-stone-800 pt-1 mt-1">
+                    <button
+                      onClick={logout}
+                      className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-bold text-rose-400 hover:bg-rose-950/40 flex items-center gap-2 transition"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Sair da Conta
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
       {/* Bottom Floating Navigation Tabs Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-stone-950/95 border-t border-amber-900/60 backdrop-blur-md px-2 py-1.5 shadow-2xl">
+      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-stone-950/95 border-t border-amber-900/50 backdrop-blur-lg px-2 py-1 shadow-2xl">
         <div className="max-w-md mx-auto grid grid-cols-5 gap-1 text-center">
           <button
             onClick={() => setActiveTab('map')}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'map'
-                ? 'bg-amber-500 text-stone-950 font-bold shadow-md shadow-amber-950/50'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Map className="w-4 h-4" />
-            <span className="text-[10px] mt-0.5 font-bold">Mapa GPS</span>
+            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mundo</span>
           </button>
 
           <button
             onClick={() => setActiveTab('skills')}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'skills'
-                ? 'bg-amber-500 text-stone-950 font-bold shadow-md shadow-amber-950/50'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Trophy className="w-4 h-4" />
-            <span className="text-[10px] mt-0.5 font-bold">Skills (10)</span>
+            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Skills</span>
           </button>
 
           <button
             onClick={() => setActiveTab('crafting')}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'crafting'
-                ? 'bg-amber-500 text-stone-950 font-bold shadow-md shadow-amber-950/50'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Hammer className="w-4 h-4" />
-            <span className="text-[10px] mt-0.5 font-bold">Forja/Craft</span>
+            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Forja</span>
           </button>
 
           <button
             onClick={() => setActiveTab('inventory')}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'inventory'
-                ? 'bg-amber-500 text-stone-950 font-bold shadow-md shadow-amber-950/50'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Package className="w-4 h-4" />
-            <span className="text-[10px] mt-0.5 font-bold">Mochila</span>
+            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mochila</span>
           </button>
 
           <button
             onClick={() => setActiveTab('market')}
             className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center transition cursor-pointer ${
               activeTab === 'market'
-                ? 'bg-amber-500 text-stone-950 font-bold shadow-md shadow-amber-950/50'
+                ? 'bg-amber-500 text-stone-950 font-black shadow-md'
                 : 'text-stone-400 hover:text-stone-200'
             }`}
           >
             <Coins className="w-4 h-4" />
-            <span className="text-[10px] mt-0.5 font-bold">Mercado</span>
+            <span className="text-[9px] sm:text-[10px] mt-0.5 font-bold tracking-tight">Mercado</span>
           </button>
         </div>
       </nav>

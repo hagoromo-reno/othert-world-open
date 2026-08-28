@@ -9,6 +9,27 @@ import { BiomeType } from '../types/game';
 
 export const METER_SCALE = 0.38; // 1 meter = 0.38 Three.js scene units
 
+// Continuous Topographic Elevation Function for Realistic 3D Terrain Relevo
+export function getTerrainElevationAt(
+  x: number,
+  z: number,
+  biome: BiomeType = 'primeval_forest'
+): number {
+  // Multi-octave natural smooth terrain topography
+  const h1 = Math.sin(x * 0.018 + 1.2) * Math.cos(z * 0.018 + 0.7) * 2.6;
+  const h2 = Math.sin(x * 0.042 - z * 0.035) * 1.1;
+  const h3 = Math.cos(x * 0.08 + z * 0.08) * 0.35;
+
+  let multiplier = 1.0;
+  if (biome === 'tundra_peaks' || biome === 'volcanic_crags') {
+    multiplier = 1.5; // Mountainous ridges
+  } else if (biome === 'coastal_shallows' || biome === 'swamp_marsh') {
+    multiplier = 0.45; // Gentle coastal plains
+  }
+
+  return (h1 + h2 + h3) * multiplier;
+}
+
 // Project GPS (lat, lng) to Three.js Local (x, z) coordinates centered at (centerLat, centerLng)
 export function projectGpsTo3D(
   lat: number,
@@ -32,97 +53,180 @@ export function getBiomeTerrainPalette(biome: BiomeType) {
       return {
         groundColor: 0x1f1614,
         groundRoughness: 0.92,
-        roadColor: 0x18181b,
+        roadColor: 0x543a31, // Scorched volcanic dirt path
+        roadBorderColor: 0x2b1d18,
+        roadHighlightColor: 0x6e4e42,
         curbColor: 0x78350f,
         grassColor: 0x451a03,
         waterColor: 0xd97706, // Lava
         waterOpacity: 0.9,
         waterEmissive: 0xb45309,
         accentColor: 0xf97316,
-        gridColor: 'rgba(249, 115, 22, 0.22)',
-        contourColor: 'rgba(251, 146, 60, 0.14)',
-        borderColor: '#ea580c',
+        treeTrunkColor: 0x26140d,
+        treeFoliageColors: [0x78350f, 0x9a3412, 0xc2410c],
+        rockColors: [0x44403c, 0x292524, 0x57534e],
+        oreColor: 0xf97316,
       };
     case 'tundra_peaks':
       return {
         groundColor: 0x1e293b,
         groundRoughness: 0.85,
-        roadColor: 0x334155,
+        roadColor: 0x605c6e, // Rocky slate dirt / frozen trail
+        roadBorderColor: 0x383542,
+        roadHighlightColor: 0x7d778f,
         curbColor: 0x64748b,
         grassColor: 0x0284c7,
         waterColor: 0x0ea5e9, // Freezing ice-water
         waterOpacity: 0.85,
         waterEmissive: 0x0369a1,
         accentColor: 0x38bdf8,
-        gridColor: 'rgba(56, 189, 248, 0.22)',
-        contourColor: 'rgba(125, 211, 252, 0.14)',
-        borderColor: '#0284c7',
+        treeTrunkColor: 0x334155,
+        treeFoliageColors: [0x0369a1, 0x0284c7, 0x38bdf8],
+        rockColors: [0x475569, 0x334155, 0x64748b],
+        oreColor: 0x38bdf8,
       };
     case 'coastal_shallows':
       return {
-        groundColor: 0x292524,
+        groundColor: 0x24201d,
         groundRoughness: 0.88,
-        roadColor: 0x3f3f46,
+        roadColor: 0xb58c5a, // Warm sandy dirt trail
+        roadBorderColor: 0x694d2d,
+        roadHighlightColor: 0xcfb284,
         curbColor: 0xa8a29e,
         grassColor: 0xb45309,
         waterColor: 0x06b6d4, // Tropical cyan
         waterOpacity: 0.8,
         waterEmissive: 0x0891b2,
         accentColor: 0x22d3ee,
-        gridColor: 'rgba(34, 211, 238, 0.22)',
-        contourColor: 'rgba(103, 232, 249, 0.14)',
-        borderColor: '#0891b2',
+        treeTrunkColor: 0x573919,
+        treeFoliageColors: [0x16a34a, 0x15803d, 0x65a30d],
+        rockColors: [0x78716c, 0xa8a29e, 0x57534e],
+        oreColor: 0xfbbf24,
       };
     case 'ancient_ruins':
       return {
         groundColor: 0x181424,
         groundRoughness: 0.88,
-        roadColor: 0x2e2540,
+        roadColor: 0x635773, // Ancient stone & dirt walkway
+        roadBorderColor: 0x382f42,
+        roadHighlightColor: 0x7f7094,
         curbColor: 0x9333ea,
         grassColor: 0x581c87,
         waterColor: 0xa855f7, // Arcane ether
         waterOpacity: 0.85,
         waterEmissive: 0x7e22ce,
         accentColor: 0xc084fc,
-        gridColor: 'rgba(192, 132, 252, 0.22)',
-        contourColor: 'rgba(216, 180, 254, 0.14)',
-        borderColor: '#9333ea',
+        treeTrunkColor: 0x3b0764,
+        treeFoliageColors: [0x7e22ce, 0x9333ea, 0xa855f7],
+        rockColors: [0x3b0764, 0x581c87, 0x4c1d95],
+        oreColor: 0xc084fc,
       };
     case 'redwood_highlands':
       return {
         groundColor: 0x1c1917,
         groundRoughness: 0.88,
-        roadColor: 0x292524,
+        roadColor: 0x8a4628, // Red clay & pine needle trail
+        roadBorderColor: 0x4f2311,
+        roadHighlightColor: 0xa85e3b,
         curbColor: 0x78716c,
         grassColor: 0x15803d,
         waterColor: 0x0284c7,
         waterOpacity: 0.85,
         waterEmissive: 0x0369a1,
         accentColor: 0x4ade80,
-        gridColor: 'rgba(74, 222, 128, 0.22)',
-        contourColor: 'rgba(134, 239, 172, 0.14)',
-        borderColor: '#16a34a',
+        treeTrunkColor: 0x7c2d12,
+        treeFoliageColors: [0x166534, 0x15803d, 0x14532d],
+        rockColors: [0x57534e, 0x44403c, 0x292524],
+        oreColor: 0xf59e0b,
       };
     case 'primeval_forest':
     default:
       return {
-        groundColor: 0x122316,
+        groundColor: 0x142618,
         groundRoughness: 0.88,
-        roadColor: 0x27272a,
+        roadColor: 0x8c5d35, // Rich warm brown dirt path
+        roadBorderColor: 0x4e311a, // Dark rich damp soil shoulder
+        roadHighlightColor: 0xa67448, // Worn center dirt track
         curbColor: 0x71717a,
-        grassColor: 0x166534,
+        grassColor: 0x1b5e2a, // Lush green RPG grass
         waterColor: 0x0284c7,
         waterOpacity: 0.82,
         waterEmissive: 0x0284c7,
         accentColor: 0x22c55e,
-        gridColor: 'rgba(34, 197, 94, 0.22)',
-        contourColor: 'rgba(74, 222, 128, 0.14)',
-        borderColor: '#22c55e',
+        treeTrunkColor: 0x451a03,
+        treeFoliageColors: [0x15803d, 0x16a34a, 0x166534, 0x65a30d],
+        rockColors: [0x57534e, 0x44403c, 0x6b7280],
+        oreColor: 0xeab308,
       };
   }
 }
 
-// Generate Procedural High-Detail Organic Biome Ground Texture with Subtle Topography
+// Generate Procedural Organic Dirt Path Canvas Texture
+function createDirtPathTexture(
+  mainColorHex: number,
+  borderColorHex: number,
+  highlightColorHex: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    const mainStr = '#' + mainColorHex.toString(16).padStart(6, '0');
+    const borderStr = '#' + borderColorHex.toString(16).padStart(6, '0');
+    const highlightStr = '#' + highlightColorHex.toString(16).padStart(6, '0');
+
+    // 1. Base Soil Fill
+    ctx.fillStyle = mainStr;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // 2. Grainy Mottled Earth Texture
+    const imgData = ctx.getImageData(0, 0, 512, 512);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const noise = (Math.random() - 0.5) * 32;
+      data[i] = Math.min(255, Math.max(0, data[i] + noise));
+      data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise * 0.85));
+      data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise * 0.7));
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    // 3. Worn Cart Wheel Ruts & Earthen Borders
+    const grad = ctx.createLinearGradient(0, 0, 512, 0);
+    grad.addColorStop(0, borderStr);
+    grad.addColorStop(0.12, 'rgba(0, 0, 0, 0.35)');
+    grad.addColorStop(0.3, highlightStr);
+    grad.addColorStop(0.5, 'rgba(0, 0, 0, 0.15)');
+    grad.addColorStop(0.7, highlightStr);
+    grad.addColorStop(0.88, 'rgba(0, 0, 0, 0.35)');
+    grad.addColorStop(1, borderStr);
+
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.globalAlpha = 1.0;
+
+    // 4. Trail Pebbles and Small Stones
+    ctx.fillStyle = 'rgba(235, 215, 190, 0.4)';
+    for (let p = 0; p < 120; p++) {
+      const px = Math.random() * 512;
+      const py = Math.random() * 512;
+      const rad = 1.2 + Math.random() * 2.8;
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(1, 4);
+  return texture;
+}
+
+// Generate Procedural High-Detail Organic Biome Ground Texture with Subtle Topography Contours
 function createCartographicMapTexture(
   biome: BiomeType,
   palette: ReturnType<typeof getBiomeTerrainPalette>
@@ -138,7 +242,7 @@ function createCartographicMapTexture(
     ctx.fillStyle = hexStr;
     ctx.fillRect(0, 0, 2048, 2048);
 
-    // 2. Procedural terrain micro-texture (noise patches)
+    // 2. Procedural terrain micro-texture
     const imgData = ctx.getImageData(0, 0, 2048, 2048);
     const data = imgData.data;
     for (let i = 0; i < data.length; i += 4) {
@@ -157,9 +261,9 @@ function createCartographicMapTexture(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 2048, 2048);
 
-    // 3. Delicate Topographical Elevation Contour Curves (Curvas de Nível)
+    // 3. Delicate Topographical Elevation Contour Curves
     ctx.lineWidth = 1.0;
-    ctx.strokeStyle = palette.contourColor;
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.12)';
     for (let r = 120; r <= 1350; r += 75) {
       ctx.beginPath();
       for (let angle = 0; angle <= Math.PI * 2; angle += 0.04) {
@@ -174,50 +278,19 @@ function createCartographicMapTexture(
       ctx.stroke();
     }
 
-    // 4. Subtle Tactical Coordinate Grid Lines
-    const gridSize = 160;
-    ctx.lineWidth = 0.8;
-    ctx.strokeStyle = palette.gridColor;
-
-    for (let x = gridSize; x < 2048; x += gridSize) {
+    // 4. Organic Flora & Ground Texture Patches
+    const accentHex = palette.accentColor ? '#' + palette.accentColor.toString(16).padStart(6, '0') : '#22c55e';
+    ctx.fillStyle = accentHex;
+    ctx.globalAlpha = 0.08;
+    for (let i = 0; i < 40; i++) {
+      const rx = 100 + Math.random() * 1848;
+      const ry = 100 + Math.random() * 1848;
+      const rad = 25 + Math.random() * 60;
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 2048);
-      ctx.stroke();
-
-      // Coordinate Labels
-      ctx.fillStyle = palette.accentColor ? '#' + palette.accentColor.toString(16).padStart(6, '0') : '#d97706';
-      ctx.font = 'bold 13px monospace';
-      ctx.globalAlpha = 0.45;
-      const colLetter = String.fromCharCode(65 + Math.floor(x / gridSize) - 1);
-      ctx.fillText(`SECTOR ${colLetter}`, x + 6, 32);
-      ctx.fillText(`${Math.round((x - 1024) * 0.4)}m`, x + 6, 2020);
-      ctx.globalAlpha = 1.0;
+      ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+      ctx.fill();
     }
-
-    for (let y = gridSize; y < 2048; y += gridSize) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(2048, y);
-      ctx.stroke();
-
-      // Row Labels
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = 'bold 12px monospace';
-      ctx.globalAlpha = 0.4;
-      const rowNum = Math.floor(y / gridSize);
-      ctx.fillText(`LAT-0${rowNum}`, 18, y - 6);
-      ctx.globalAlpha = 1.0;
-    }
-
-    // 5. Subtle Outer Cartographic Border Frame
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = 'rgba(217, 119, 6, 0.4)';
-    ctx.strokeRect(20, 20, 2008, 2008);
-
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.3)';
-    ctx.strokeRect(32, 32, 1984, 1984);
+    ctx.globalAlpha = 1.0;
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -226,15 +299,16 @@ function createCartographicMapTexture(
   return texture;
 }
 
-// Generate 3D Ribbon Mesh for a Road Segment with curbs and markings
+// Generate 3D Ribbon Mesh for Real Roads mapped smoothly across Topographic Elevation
 function createRoadRibbonMesh(
   road: MapRoadSegment,
   centerLat: number,
   centerLng: number,
-  palette: ReturnType<typeof getBiomeTerrainPalette>
+  palette: ReturnType<typeof getBiomeTerrainPalette>,
+  biome: BiomeType
 ): THREE.Group {
   const roadGroup = new THREE.Group();
-  roadGroup.name = `3d_road_${road.id}`;
+  roadGroup.name = `3d_dirt_road_${road.id}`;
 
   const pts3D: { x: number; z: number }[] = [];
   road.points.forEach((pt) => {
@@ -243,27 +317,35 @@ function createRoadRibbonMesh(
 
   if (pts3D.length < 2) return roadGroup;
 
-  // Filter out duplicate or overly tight points
+  // Filter points for smooth ribbon interpolation
   const cleanPts: { x: number; z: number }[] = [pts3D[0]];
   for (let i = 1; i < pts3D.length; i++) {
     const prev = cleanPts[cleanPts.length - 1];
     const curr = pts3D[i];
     const distSq = Math.pow(curr.x - prev.x, 2) + Math.pow(curr.z - prev.z, 2);
-    if (distSq > 0.25) {
+    if (distSq > 0.15) {
       cleanPts.push(curr);
     }
   }
 
   if (cleanPts.length < 2) return roadGroup;
 
-  const halfWidth = ((road.width || 4.2) * METER_SCALE) / 2;
   const isFootway = road.category === 'footway' || road.category === 'path';
   const isMajor = road.category === 'primary' || road.category === 'motorway' || road.category === 'secondary';
 
-  // Build vertices and indices for ribbon geometry
-  const vertices: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
+  // Road widths in 3D scene units
+  const roadBaseWidthMeters = isFootway ? 3.2 : isMajor ? 8.4 : 5.6;
+  const halfWidth = Math.max(0.65, (roadBaseWidthMeters * METER_SCALE) / 2);
+  const shoulderHalfWidth = halfWidth * 1.35;
+
+  // 1. Build Shoulder Underbed (Dark soil transition)
+  const shoulderVerts: number[] = [];
+  const shoulderIndices: number[] = [];
+
+  // 2. Build Main Dirt Road
+  const roadVerts: number[] = [];
+  const roadUvs: number[] = [];
+  const roadIndices: number[] = [];
 
   let accumulatedDist = 0;
 
@@ -295,91 +377,90 @@ function createRoadRibbonMesh(
       accumulatedDist += Math.sqrt(Math.pow(curr.x - prev.x, 2) + Math.pow(curr.z - prev.z, 2));
     }
 
-    // Left vertex
-    const leftX = curr.x + normX * halfWidth;
-    const leftZ = curr.z + normZ * halfWidth;
-    // Right vertex
-    const rightX = curr.x - normX * halfWidth;
-    const rightZ = curr.z - normZ * halfWidth;
+    // Sample terrain elevation at this point
+    const baseElev = getTerrainElevationAt(curr.x, curr.z, biome);
 
-    const roadY = isFootway ? 0.08 : 0.12;
+    // --- Shoulder Geometry ---
+    const sLeftX = curr.x + normX * shoulderHalfWidth;
+    const sLeftZ = curr.z + normZ * shoulderHalfWidth;
+    const sRightX = curr.x - normX * shoulderHalfWidth;
+    const sRightZ = curr.z - normZ * shoulderHalfWidth;
 
-    vertices.push(leftX, roadY, leftZ);
-    vertices.push(rightX, roadY, rightZ);
+    const sLeftY = getTerrainElevationAt(sLeftX, sLeftZ, biome) + 0.08;
+    const sRightY = getTerrainElevationAt(sRightX, sRightZ, biome) + 0.08;
 
-    uvs.push(0, accumulatedDist * 0.2);
-    uvs.push(1, accumulatedDist * 0.2);
+    shoulderVerts.push(sLeftX, sLeftY, sLeftZ);
+    shoulderVerts.push(sRightX, sRightY, sRightZ);
+
+    // --- Main Dirt Road Geometry ---
+    const rLeftX = curr.x + normX * halfWidth;
+    const rLeftZ = curr.z + normZ * halfWidth;
+    const rRightX = curr.x - normX * halfWidth;
+    const rRightZ = curr.z - normZ * halfWidth;
+
+    const rLeftY = getTerrainElevationAt(rLeftX, rLeftZ, biome) + 0.16;
+    const rRightY = getTerrainElevationAt(rRightX, rRightZ, biome) + 0.16;
+
+    roadVerts.push(rLeftX, rLeftY, rLeftZ);
+    roadVerts.push(rRightX, rRightY, rRightZ);
+
+    // UV coordinates
+    const vCoord = accumulatedDist * 0.14;
+    roadUvs.push(0, vCoord);
+    roadUvs.push(1, vCoord);
 
     if (i < cleanPts.length - 1) {
       const baseIdx = i * 2;
-      indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
-      indices.push(baseIdx + 1, baseIdx + 3, baseIdx + 2);
+      shoulderIndices.push(baseIdx, baseIdx + 1, baseIdx + 2);
+      shoulderIndices.push(baseIdx + 1, baseIdx + 3, baseIdx + 2);
+
+      roadIndices.push(baseIdx, baseIdx + 1, baseIdx + 2);
+      roadIndices.push(baseIdx + 1, baseIdx + 3, baseIdx + 2);
     }
   }
 
+  // Shoulder Mesh
+  const shoulderGeo = new THREE.BufferGeometry();
+  shoulderGeo.setAttribute('position', new THREE.Float32BufferAttribute(shoulderVerts, 3));
+  shoulderGeo.setIndex(shoulderIndices);
+  shoulderGeo.computeVertexNormals();
+
+  const shoulderMat = new THREE.MeshStandardMaterial({
+    color: palette.roadBorderColor,
+    roughness: 0.95,
+    metalness: 0.02,
+  });
+  const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
+  shoulderMesh.receiveShadow = true;
+  roadGroup.add(shoulderMesh);
+
+  // Main Dirt Road Mesh
+  const dirtTexture = createDirtPathTexture(
+    palette.roadColor,
+    palette.roadBorderColor,
+    palette.roadHighlightColor
+  );
+
   const roadGeo = new THREE.BufferGeometry();
-  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  roadGeo.setIndex(indices);
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadVerts, 3));
+  roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
+  roadGeo.setIndex(roadIndices);
   roadGeo.computeVertexNormals();
 
   const roadMat = new THREE.MeshStandardMaterial({
-    color: isFootway ? 0x78716c : palette.roadColor,
-    roughness: isFootway ? 0.95 : 0.7,
-    metalness: 0.08,
+    map: dirtTexture,
+    roughness: 0.92,
+    metalness: 0.04,
   });
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   roadGroup.add(roadMesh);
 
-  // Add Street Marking along center line for major roads
-  if (isMajor && cleanPts.length > 2) {
-    const markVertices: number[] = [];
-    const markIndices: number[] = [];
-    const markHalfW = halfWidth * 0.1;
-
-    for (let i = 0; i < cleanPts.length; i++) {
-      const curr = cleanPts[i];
-      let dirX = 0, dirZ = 0;
-      if (i < cleanPts.length - 1) {
-        dirX = cleanPts[i + 1].x - curr.x;
-        dirZ = cleanPts[i + 1].z - curr.z;
-      } else {
-        dirX = curr.x - cleanPts[i - 1].x;
-        dirZ = curr.z - cleanPts[i - 1].z;
-      }
-      const len = Math.sqrt(dirX * dirX + dirZ * dirZ) || 1;
-      const normX = (-dirZ / len) * markHalfW;
-      const normZ = (dirX / len) * markHalfW;
-
-      markVertices.push(curr.x + normX, 0.14, curr.z + normZ);
-      markVertices.push(curr.x - normX, 0.14, curr.z - normZ);
-
-      if (i < cleanPts.length - 1) {
-        const b = i * 2;
-        markIndices.push(b, b + 1, b + 2);
-        markIndices.push(b + 1, b + 3, b + 2);
-      }
-    }
-
-    const markGeo = new THREE.BufferGeometry();
-    markGeo.setAttribute('position', new THREE.Float32BufferAttribute(markVertices, 3));
-    markGeo.setIndex(markIndices);
-    markGeo.computeVertexNormals();
-
-    const markMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const markMesh = new THREE.Mesh(markGeo, markMat);
-    roadGroup.add(markMesh);
-  }
-
-  // Decorative Street Lanterns / Posts along major roads (spaced ~35m apart)
-  if (isMajor && cleanPts.length >= 3) {
-    for (let i = 1; i < cleanPts.length - 1; i += 3) {
+  // Rustic Timber Lantern Posts along roadsides
+  if (cleanPts.length >= 3) {
+    const stepInterval = isMajor ? 4 : 6;
+    for (let i = 1; i < cleanPts.length - 1; i += stepInterval) {
       const curr = cleanPts[i];
       const next = cleanPts[i + 1];
       const dirX = next.x - curr.x;
@@ -388,42 +469,162 @@ function createRoadRibbonMesh(
       const normX = -dirZ / len;
       const normZ = dirX / len;
 
-      const lampDist = halfWidth + 0.8;
-      const lampPos = {
-        x: curr.x + normX * lampDist,
-        z: curr.z + normZ * lampDist,
-      };
+      const side = i % 2 === 0 ? 1 : -1;
+      const lanternOffset = shoulderHalfWidth + 0.6;
+      const lanternX = curr.x + normX * lanternOffset * side;
+      const lanternZ = curr.z + normZ * lanternOffset * side;
+      const lanternY = getTerrainElevationAt(lanternX, lanternZ, biome);
 
-      const lampGroup = new THREE.Group();
-      lampGroup.position.set(lampPos.x, 0, lampPos.z);
+      const postGroup = new THREE.Group();
+      postGroup.position.set(lanternX, lanternY, lanternZ);
 
-      // Post
-      const postGeo = new THREE.CylinderGeometry(0.1, 0.14, 2.6, 6);
-      const postMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.5 });
-      const postMesh = new THREE.Mesh(postGeo, postMat);
-      postMesh.position.y = 1.3;
-      lampGroup.add(postMesh);
+      // Wooden Timber Post
+      const timberGeo = new THREE.CylinderGeometry(0.1, 0.14, 2.0, 5);
+      const timberMat = new THREE.MeshStandardMaterial({ color: 0x452210, roughness: 0.9 });
+      const timberMesh = new THREE.Mesh(timberGeo, timberMat);
+      timberMesh.position.y = 1.0;
+      postGroup.add(timberMesh);
 
-      // Lantern Glass / Light
-      const bulbGeo = new THREE.DodecahedronGeometry(0.26);
-      const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-      const bulbMesh = new THREE.Mesh(bulbGeo, bulbMat);
-      bulbMesh.position.y = 2.6;
-      lampGroup.add(bulbMesh);
+      // Warm Amber Lantern
+      const torchGeo = new THREE.DodecahedronGeometry(0.2, 0);
+      const torchMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+      const torchMesh = new THREE.Mesh(torchGeo, torchMat);
+      torchMesh.position.y = 2.05;
+      postGroup.add(torchMesh);
 
-      roadGroup.add(lampGroup);
+      roadGroup.add(postGroup);
     }
   }
 
   return roadGroup;
 }
 
-// Generate 3D Terrain Polygons (Parks, Forests, Rivers, Water Bodies, Plazas)
+// Generate 3D Stylized Foliage / Tree Group for Real Green Areas (Parques / Florestas / Matas)
+function create3DTree(
+  x: number,
+  z: number,
+  biome: BiomeType,
+  palette: ReturnType<typeof getBiomeTerrainPalette>,
+  scaleFactor: number = 1.0
+): THREE.Group {
+  const treeGroup = new THREE.Group();
+  const groundY = getTerrainElevationAt(x, z, biome);
+  treeGroup.position.set(x, groundY, z);
+  treeGroup.scale.set(scaleFactor, scaleFactor, scaleFactor);
+
+  // Trunk
+  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.32, 1.8, 6);
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: palette.treeTrunkColor || 0x451a03,
+    roughness: 0.9,
+  });
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.position.y = 0.9;
+  trunk.castShadow = true;
+  trunk.receiveShadow = true;
+  treeGroup.add(trunk);
+
+  // Canopy with randomized layers
+  const foliageColors = palette.treeFoliageColors || [0x15803d, 0x16a34a, 0x166534];
+  const color1 = foliageColors[Math.floor(Math.random() * foliageColors.length)];
+  const color2 = foliageColors[Math.floor(Math.random() * foliageColors.length)];
+
+  // Lower Canopy Tier
+  const lowerFoliageGeo = new THREE.DodecahedronGeometry(1.4, 0);
+  const lowerMat = new THREE.MeshStandardMaterial({
+    color: color1,
+    roughness: 0.85,
+    flatShading: true,
+  });
+  const lowerMesh = new THREE.Mesh(lowerFoliageGeo, lowerMat);
+  lowerMesh.position.y = 2.2;
+  lowerMesh.scale.set(1.1, 0.9, 1.1);
+  lowerMesh.castShadow = true;
+  treeGroup.add(lowerMesh);
+
+  // Upper Canopy Tier
+  const upperFoliageGeo = new THREE.DodecahedronGeometry(1.0, 0);
+  const upperMat = new THREE.MeshStandardMaterial({
+    color: color2,
+    roughness: 0.85,
+    flatShading: true,
+  });
+  const upperMesh = new THREE.Mesh(upperFoliageGeo, upperMat);
+  upperMesh.position.y = 3.2;
+  upperMesh.scale.set(0.9, 1.0, 0.9);
+  upperMesh.castShadow = true;
+  treeGroup.add(upperMesh);
+
+  return treeGroup;
+}
+
+// Generate 3D Rock Outcrop & Mineral Vein for Real Stone / Mining Areas (Pedreiras / Montanhas)
+function create3DRockCluster(
+  x: number,
+  z: number,
+  biome: BiomeType,
+  palette: ReturnType<typeof getBiomeTerrainPalette>,
+  scaleFactor: number = 1.0
+): THREE.Group {
+  const rockGroup = new THREE.Group();
+  const groundY = getTerrainElevationAt(x, z, biome);
+  rockGroup.position.set(x, groundY, z);
+  rockGroup.scale.set(scaleFactor, scaleFactor, scaleFactor);
+
+  const rockColors = palette.rockColors || [0x57534e, 0x44403c, 0x6b7280];
+  const rockColor = rockColors[Math.floor(Math.random() * rockColors.length)];
+
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: rockColor,
+    roughness: 0.88,
+    metalness: 0.15,
+    flatShading: true,
+  });
+
+  // Main Boulder
+  const mainBoulderGeo = new THREE.DodecahedronGeometry(1.1, 0);
+  const mainBoulder = new THREE.Mesh(mainBoulderGeo, rockMat);
+  mainBoulder.position.y = 0.6;
+  mainBoulder.scale.set(1.4, 0.9, 1.2);
+  mainBoulder.rotation.set(Math.random() * 0.4, Math.random() * Math.PI, Math.random() * 0.3);
+  mainBoulder.castShadow = true;
+  mainBoulder.receiveShadow = true;
+  rockGroup.add(mainBoulder);
+
+  // Secondary Flanking Rock
+  const sideRockGeo = new THREE.DodecahedronGeometry(0.7, 0);
+  const sideRock = new THREE.Mesh(sideRockGeo, rockMat);
+  sideRock.position.set(0.9, 0.35, -0.4);
+  sideRock.scale.set(1.1, 0.8, 0.9);
+  sideRock.rotation.set(0.3, 0.5, -0.2);
+  sideRock.castShadow = true;
+  rockGroup.add(sideRock);
+
+  // Glowing Ore Vein Crystal Accent
+  const oreGeo = new THREE.ConeGeometry(0.25, 0.7, 5);
+  const oreMat = new THREE.MeshStandardMaterial({
+    color: palette.oreColor || 0xeab308,
+    emissive: palette.oreColor || 0xeab308,
+    emissiveIntensity: 0.6,
+    roughness: 0.3,
+    metalness: 0.7,
+    flatShading: true,
+  });
+  const oreCrystal = new THREE.Mesh(oreGeo, oreMat);
+  oreCrystal.position.set(-0.3, 0.95, 0.4);
+  oreCrystal.rotation.set(0.4, 0.2, -0.5);
+  rockGroup.add(oreCrystal);
+
+  return rockGroup;
+}
+
+// Generate 3D Terrain Polygons (Parks, Forests, Rivers, Water Bodies)
 function createTerrainPolygonMesh(
   polygon: MapTerrainPolygon,
   centerLat: number,
   centerLng: number,
-  palette: ReturnType<typeof getBiomeTerrainPalette>
+  palette: ReturnType<typeof getBiomeTerrainPalette>,
+  biome: BiomeType
 ): {
   mesh: THREE.Mesh;
   isWater: boolean;
@@ -436,13 +637,6 @@ function createTerrainPolygonMesh(
 
   if (pts3D.length < 3) return null;
 
-  const shape = new THREE.Shape();
-  shape.moveTo(pts3D[0].x, pts3D[0].z);
-  for (let i = 1; i < pts3D.length; i++) {
-    shape.lineTo(pts3D[i].x, pts3D[i].z);
-  }
-  shape.closePath();
-
   const isWater =
     polygon.category === 'water' ||
     polygon.category === 'river' ||
@@ -453,143 +647,88 @@ function createTerrainPolygonMesh(
     polygon.category === 'forest' ||
     polygon.category === 'grass';
 
-  const isUrbanOrPlaza =
+  const isRockOrMountain =
     polygon.category === 'urban' ||
-    polygon.category === 'residential' ||
-    polygon.category === 'commercial';
+    polygon.category === 'residential';
 
-  let fillColor = palette.grassColor;
-  let elevationY = 0.05;
-  let opacity = 1.0;
-  let emissive = 0x000000;
+  // Calculate polygon center
+  let avgX = 0;
+  let avgZ = 0;
+  pts3D.forEach((p) => {
+    avgX += p.x;
+    avgZ += p.z;
+  });
+  avgX /= pts3D.length;
+  avgZ /= pts3D.length;
 
-  if (isWater) {
-    fillColor = palette.waterColor;
-    elevationY = -0.15;
-    opacity = palette.waterOpacity;
-    emissive = palette.waterEmissive;
-  } else if (isParkOrForest) {
-    fillColor = palette.grassColor;
-    elevationY = 0.06;
-  } else if (isUrbanOrPlaza) {
-    fillColor = 0x3f3f46;
-    elevationY = 0.04;
+  const shape = new THREE.Shape();
+  shape.moveTo(pts3D[0].x, pts3D[0].z);
+  for (let i = 1; i < pts3D.length; i++) {
+    shape.lineTo(pts3D[i].x, pts3D[i].z);
   }
+  shape.closePath();
 
   const shapeGeo = new THREE.ShapeGeometry(shape);
   shapeGeo.rotateX(Math.PI / 2);
 
+  // Deform shape vertices to match topographic elevation
+  const posAttr = shapeGeo.attributes.position;
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vz = posAttr.getZ(i);
+    const elev = getTerrainElevationAt(vx, vz, biome);
+    posAttr.setY(i, isWater ? elev - 0.22 : elev + 0.05);
+  }
+  shapeGeo.computeVertexNormals();
+
   const material = new THREE.MeshStandardMaterial({
-    color: fillColor,
-    roughness: isWater ? 0.1 : 0.85,
-    metalness: isWater ? 0.3 : 0.05,
+    color: isWater ? palette.waterColor : palette.grassColor,
+    roughness: isWater ? 0.1 : 0.88,
+    metalness: isWater ? 0.35 : 0.04,
     transparent: isWater,
-    opacity: opacity,
-    emissive: emissive,
+    opacity: isWater ? palette.waterOpacity : 0.95,
+    emissive: isWater ? palette.waterEmissive : 0x000000,
     emissiveIntensity: isWater ? 0.35 : 0.0,
     side: THREE.DoubleSide,
   });
 
   const mesh = new THREE.Mesh(shapeGeo, material);
-  mesh.position.y = elevationY;
   mesh.receiveShadow = !isWater;
   mesh.name = `3d_terrain_${polygon.id}`;
 
   const decorations: THREE.Object3D[] = [];
 
-  // Add decorative trees & wildflowers in park/forest polygons
-  if (isParkOrForest && pts3D.length >= 4) {
-    let avgX = 0, avgZ = 0;
-    pts3D.forEach((p) => { avgX += p.x; avgZ += p.z; });
-    avgX /= pts3D.length;
-    avgZ /= pts3D.length;
+  // Transpose Green Areas to Dense Trees & Flora
+  if (isParkOrForest) {
+    const treeCount = Math.min(14, Math.max(5, Math.floor(pts3D.length * 1.5)));
+    for (let k = 0; k < treeCount; k++) {
+      const angle = (k / treeCount) * Math.PI * 2 + (k % 3) * 0.4;
+      const radius = 5 + (k % 4) * 4.5;
+      const treeX = avgX + Math.cos(angle) * radius;
+      const treeZ = avgZ + Math.sin(angle) * radius;
+      const scale = 0.8 + (k % 3) * 0.35;
 
-    for (let k = 0; k < 6; k++) {
-      const angle = (k / 6) * Math.PI * 2;
-      const radius = 6 + (k % 3) * 4;
-      const decX = avgX + Math.cos(angle) * radius;
-      const decZ = avgZ + Math.sin(angle) * radius;
+      const tree = create3DTree(treeX, treeZ, biome, palette, scale);
+      decorations.push(tree);
+    }
+  }
 
-      const treeGroup = new THREE.Group();
-      treeGroup.position.set(decX, elevationY, decZ);
+  // Transpose Stone / Mountain / Quarry Areas to 3D Rock Outcrops & Ores
+  if (isRockOrMountain && pts3D.length >= 4) {
+    const rockCount = Math.min(6, Math.max(2, Math.floor(pts3D.length * 0.6)));
+    for (let k = 0; k < rockCount; k++) {
+      const angle = (k / rockCount) * Math.PI * 2;
+      const radius = 4 + (k % 3) * 3;
+      const rx = avgX + Math.cos(angle) * radius;
+      const rz = avgZ + Math.sin(angle) * radius;
+      const scale = 0.9 + (k % 2) * 0.4;
 
-      // Low-poly tree trunk
-      const trunkGeo = new THREE.CylinderGeometry(0.18, 0.26, 1.4, 5);
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.9 });
-      const trunkMesh = new THREE.Mesh(trunkGeo, trunkMat);
-      trunkMesh.position.y = 0.7;
-      treeGroup.add(trunkMesh);
-
-      // Low-poly foliage
-      const foliageGeo = new THREE.DodecahedronGeometry(1.2 + (k % 2) * 0.4, 0);
-      const foliageMat = new THREE.MeshStandardMaterial({
-        color: k % 2 === 0 ? 0x15803d : 0x16a34a,
-        roughness: 0.85,
-        flatShading: true,
-      });
-      const foliageMesh = new THREE.Mesh(foliageGeo, foliageMat);
-      foliageMesh.position.y = 2.0;
-      treeGroup.add(foliageMesh);
-
-      decorations.push(treeGroup);
+      const rock = create3DRockCluster(rx, rz, biome, palette, scale);
+      decorations.push(rock);
     }
   }
 
   return { mesh, isWater, decorations };
-}
-
-// Generate 3D Floating District / Landmark Label Sprite
-function create3DLandmarkBillboard(text: string, subtitle: string, posX: number, posZ: number): THREE.Object3D {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 140;
-  const ctx = canvas.getContext('2d');
-
-  if (ctx) {
-    // Backdrop Badge
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.beginPath();
-    ctx.roundRect(10, 10, 492, 120, 24);
-    ctx.fill();
-
-    // Border
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#f59e0b';
-    ctx.stroke();
-
-    // Inner Glow Line
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#fde68a';
-    ctx.beginPath();
-    ctx.roundRect(16, 16, 480, 108, 18);
-    ctx.stroke();
-
-    // Title
-    ctx.font = 'bold 36px serif, "Cinzel", "Segoe UI"';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#fbbf24';
-    ctx.shadowColor = '#000000';
-    ctx.shadowBlur = 6;
-    ctx.fillText(text, 256, 62);
-
-    // Subtitle
-    ctx.font = 'bold 20px monospace, sans-serif';
-    ctx.fillStyle = '#94a3b8';
-    ctx.shadowBlur = 3;
-    ctx.fillText(subtitle, 256, 102);
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  const spriteMat = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false,
-  });
-  const sprite = new THREE.Sprite(spriteMat);
-  sprite.scale.set(18, 4.8, 1);
-  sprite.position.set(posX, 14, posZ);
-  sprite.name = `landmark_billboard_${text}`;
-  return sprite;
 }
 
 // Build the entire 3D Map Reconstruction Mesh System
@@ -606,19 +745,21 @@ export function build3DMapTerrain(
   const waterMeshes: THREE.Mesh[] = [];
   const roadMeshes: THREE.Mesh[] = [];
   const terrainMeshes: THREE.Mesh[] = [];
+  const buildingMeshes: THREE.Mesh[] = [];
   const decorations: THREE.Object3D[] = [];
 
-  // 1. High-Detail Textured Cartographic Base Ground Plane
+  // 1. High-Detail Subdivided Topographic Base Ground Mesh (128x128 grid for smooth hills)
   const planeSize = Math.max(featureSet.radiusMeters * 3.4, 750) * METER_SCALE;
-  const segments = 64;
+  const segments = 120;
   const baseGeo = new THREE.PlaneGeometry(planeSize, planeSize, segments, segments);
 
-  // Subtle procedural elevation contours
+  // Apply continuous elevation function to every vertex
   const posAttr = baseGeo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
     const vx = posAttr.getX(i);
     const vy = posAttr.getY(i);
-    const elevation = Math.sin(vx * 0.03) * Math.cos(vy * 0.03) * 0.45 + Math.sin(vx * 0.06 + vy * 0.06) * 0.2;
+    // Note: PlaneGeometry is in XY plane initially; rotation.x = -PI/2 maps Y to -Z
+    const elevation = getTerrainElevationAt(vx, -vy, biome);
     posAttr.setZ(i, elevation);
   }
   baseGeo.computeVertexNormals();
@@ -638,9 +779,9 @@ export function build3DMapTerrain(
   rootGroup.add(baseGroundMesh);
   terrainMeshes.push(baseGroundMesh);
 
-  // 2. Reconstruct 3D Terrain Polygons (Parks, Forests, Rivers, Water Bodies, Plazas)
+  // 2. Reconstruct 3D Terrain Polygons (Green Areas -> Trees, Stone Areas -> Mines/Rocks, Water -> Lakes/Rivers)
   featureSet.terrains.forEach((poly) => {
-    const result = createTerrainPolygonMesh(poly, centerLat, centerLng, palette);
+    const result = createTerrainPolygonMesh(poly, centerLat, centerLng, palette, biome);
     if (!result) return;
 
     rootGroup.add(result.mesh);
@@ -656,70 +797,96 @@ export function build3DMapTerrain(
         decorations.push(dec);
       });
     }
-
-    // Add 3D Floating District Label for major zones
-    if (poly.points.length >= 3 && poly.name) {
-      const p0 = projectGpsTo3D(poly.points[0].lat, poly.points[0].lng, centerLat, centerLng);
-      const sub = poly.category === 'park' ? '🌲 ZONA VERDE' : poly.category === 'water' ? '💧 ÁREA AQUÁTICA' : '🏛️ DISTRITO';
-      const labelSprite = create3DLandmarkBillboard(poly.name, sub, p0.x, p0.z);
-      rootGroup.add(labelSprite);
-      decorations.push(labelSprite);
-    }
   });
 
-  // 3. Reconstruct 3D Extruded Roads & Footpaths
+  // Also scatter organic trees and rock outcroppings in natural landscape around the map
+  const naturalScatters = 28;
+  for (let s = 0; s < naturalScatters; s++) {
+    const angle = (s / naturalScatters) * Math.PI * 2 + Math.sin(s) * 0.5;
+    const dist = 25 + (s % 6) * 16 + Math.cos(s * 2) * 8;
+    const nx = Math.cos(angle) * dist;
+    const nz = Math.sin(angle) * dist;
+
+    if (s % 3 === 0) {
+      // Rock outcrop with mineral ore
+      const rock = create3DRockCluster(nx, nz, biome, palette, 0.85 + (s % 2) * 0.3);
+      rootGroup.add(rock);
+      decorations.push(rock);
+    } else {
+      // Lush Tree
+      const tree = create3DTree(nx, nz, biome, palette, 0.8 + (s % 3) * 0.3);
+      rootGroup.add(tree);
+      decorations.push(tree);
+    }
+  }
+
+  // 3. Reconstruct Real Roads as 3D Ribbon Paths conforming to Topographic Hills
   featureSet.roads.forEach((road) => {
-    const roadGroup = createRoadRibbonMesh(road, centerLat, centerLng, palette);
+    const roadGroup = createRoadRibbonMesh(road, centerLat, centerLng, palette, biome);
     rootGroup.add(roadGroup);
     roadGroup.children.forEach((child) => {
       if (child instanceof THREE.Mesh) {
         roadMeshes.push(child);
       }
     });
-
-    // Add street label on major avenues
-    if (road.name && (road.category === 'primary' || road.category === 'motorway') && road.points.length >= 2) {
-      const midIdx = Math.floor(road.points.length / 2);
-      const midPt = projectGpsTo3D(road.points[midIdx].lat, road.points[midIdx].lng, centerLat, centerLng);
-      const roadLabel = create3DLandmarkBillboard(road.name, '🛣️ VIA PRINCIPAL', midPt.x, midPt.z);
-      rootGroup.add(roadLabel);
-      decorations.push(roadLabel);
-    }
   });
 
-  // 4. Cartographic 3D Horizon Boundary Ring & Outer Coordinate Grid
+  // 4. Horizon Boundary Horizon Glow Ring
   const ringGeo = new THREE.RingGeometry(planeSize * 0.47, planeSize * 0.5, 64);
   const ringMat = new THREE.MeshBasicMaterial({
     color: palette.accentColor,
     transparent: true,
-    opacity: 0.35,
+    opacity: 0.3,
     side: THREE.DoubleSide,
   });
   const ringMesh = new THREE.Mesh(ringGeo, ringMat);
   ringMesh.rotation.x = -Math.PI / 2;
-  ringMesh.position.y = 0.08;
+  ringMesh.position.y = 0.15;
   rootGroup.add(ringMesh);
 
   // 5. Water Animation & Disposals
   const animate = (time: number) => {
     // Water shimmer and subtle wave oscillation
     waterMeshes.forEach((mesh, idx) => {
-      mesh.position.y = -0.15 + Math.sin(time * 2.2 + idx * 1.5) * 0.04;
+      mesh.position.y = Math.sin(time * 2.2 + idx * 1.5) * 0.03;
       if (mesh.material instanceof THREE.MeshStandardMaterial) {
         mesh.material.emissiveIntensity = 0.3 + Math.sin(time * 1.8 + idx) * 0.15;
       }
     });
 
-    // Gentle sway of park decorations
+    // Gentle sway of trees and flora
     decorations.forEach((dec, idx) => {
       if (dec instanceof THREE.Group) {
-        dec.rotation.y = Math.sin(time * 1.2 + idx) * 0.05;
+        dec.rotation.y = Math.sin(time * 0.9 + idx) * 0.04;
       }
     });
   };
 
+  let currentGroundTexture: THREE.CanvasTexture = cartoTexture;
+
+  const updateGroundTexture = (canvas: HTMLCanvasElement) => {
+    try {
+      const newTexture = new THREE.CanvasTexture(canvas);
+      newTexture.wrapS = THREE.ClampToEdgeWrapping;
+      newTexture.wrapT = THREE.ClampToEdgeWrapping;
+      newTexture.needsUpdate = true;
+
+      baseGroundMesh.material = new THREE.MeshStandardMaterial({
+        map: newTexture,
+        roughness: 0.9,
+        metalness: 0.02,
+        flatShading: true,
+      });
+
+      currentGroundTexture.dispose();
+      currentGroundTexture = newTexture;
+    } catch (e) {
+      console.warn('Failed to update ground texture:', e);
+    }
+  };
+
   const dispose = () => {
-    cartoTexture.dispose();
+    currentGroundTexture.dispose();
     rootGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
@@ -728,9 +895,6 @@ export function build3DMapTerrain(
         } else {
           obj.material.dispose();
         }
-      } else if (obj instanceof THREE.Sprite) {
-        if (obj.material.map) obj.material.map.dispose();
-        obj.material.dispose();
       }
     });
     rootGroup.clear();
@@ -741,9 +905,11 @@ export function build3DMapTerrain(
     waterMeshes,
     roadMeshes,
     terrainMeshes,
+    buildingMeshes,
     decorations,
     featureSet,
     dispose,
     animate,
+    updateGroundTexture,
   };
 }

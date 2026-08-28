@@ -155,11 +155,11 @@ export const GameMap: React.FC = () => {
       minZoom: 14,
     });
 
-    // High quality RPG Voyager tiles
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    // High quality clean OpenStreetMap tiles with fast subdomains
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      subdomains: 'abcd',
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      subdomains: ['a', 'b', 'c'],
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }).addTo(map);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -335,71 +335,57 @@ export const GameMap: React.FC = () => {
       {/* Map Container */}
       <div ref={mapContainerRef} className="w-full h-full z-0" />
 
-      {/* Top HUD: Biome & Filter Toolbar */}
-      <div className="absolute top-3 left-3 right-3 z-10 max-w-xl mx-auto space-y-2 pointer-events-auto">
-        {/* Biome Header Card */}
-        <div className="bg-stone-900/95 backdrop-blur-md border border-amber-800/60 rounded-2xl p-2.5 sm:p-3 shadow-2xl flex items-center justify-between gap-2.5 text-stone-100">
-          <div className="flex items-center gap-2.5 min-w-0">
+      {/* Top HUD: Minimalist Floating Island */}
+      <div className="absolute top-2.5 left-2 right-2 sm:left-auto sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-20 max-w-md mx-auto pointer-events-auto space-y-1.5">
+        <div className="bg-stone-950/80 backdrop-blur-md border border-stone-800/80 rounded-full px-3 py-1.5 shadow-xl flex items-center justify-between gap-2 text-stone-100">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center shadow-inner flex-shrink-0"
-              style={{ backgroundColor: biomeInfo.color + '25', border: `1.5px solid ${biomeInfo.color}` }}
+              className="w-6 h-6 rounded-full flex items-center justify-center shadow-inner flex-shrink-0"
+              style={{ backgroundColor: biomeInfo.color + '30', border: `1px solid ${biomeInfo.color}` }}
             >
-              <TreePine className="w-5 h-5" style={{ color: biomeInfo.color }} />
+              <TreePine className="w-3.5 h-3.5" style={{ color: biomeInfo.color }} />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-amber-400 font-medieval truncate">
-                  {biomeInfo.name}
-                </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-stone-800 border border-stone-700 text-stone-300 font-medium">
-                  {biomeInfo.climate}
-                </span>
-              </div>
-              <p className="text-[10px] sm:text-[11px] text-stone-400 truncate">
-                Recursos: {biomeInfo.primaryResources.slice(0, 2).join(', ')}...
-              </p>
+            <div className="min-w-0 flex items-center gap-1.5 truncate">
+              <span className="text-xs font-bold text-amber-300 truncate font-medieval">
+                {biomeInfo.name}
+              </span>
+              <span className="text-[10px] text-stone-400 truncate hidden xs:inline">
+                ({biomeInfo.climate})
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-            <button
-              onClick={() => setViewMode('3d')}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-stone-950 text-xs font-black shadow-lg flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-              title="Ativar Mundo e Boneco 3D"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Modo 3D</span>
-            </button>
-
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
               onClick={() => setShowBiomeSelector(!showBiomeSelector)}
-              className="px-2.5 py-1.5 rounded-xl bg-stone-800 hover:bg-stone-700 border border-stone-700 text-xs font-semibold text-amber-300 flex items-center gap-1 transition cursor-pointer active:scale-95"
+              className="px-2 py-0.5 rounded-full bg-stone-800/80 hover:bg-stone-700 border border-stone-700 text-[10px] font-bold text-amber-300 flex items-center gap-1 transition cursor-pointer active:scale-95"
               title="Explorar outros biomas"
             >
-              <Globe className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Biomas</span>
+              <Globe className="w-3 h-3 text-amber-400" />
+              <span>Biomas</span>
             </button>
 
-            <div className="hidden sm:flex flex-col items-end">
-              <div className="flex items-center gap-1 text-[10px] text-emerald-400 font-mono">
-                <Radio className={`w-3 h-3 ${isGpsActive ? 'text-emerald-400 animate-pulse' : 'text-amber-500'}`} />
-                {isGpsActive ? `GPS ±${gpsAccuracy || 5}m` : 'GPS Virtual'}
-              </div>
-              <span className="text-[9px] text-amber-300/80 font-medium">Raio Coleta: 75m</span>
-            </div>
+            <button
+              onClick={() => setViewMode('3d')}
+              className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-stone-950 text-[10px] font-black shadow-md flex items-center gap-1 transition active:scale-95 cursor-pointer"
+              title="Ativar Mundo e Boneco 3D"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>3D</span>
+            </button>
           </div>
         </div>
 
-        {/* Category Filters Toolbar (Anti-Pollution / Declutter) */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none no-scrollbar">
+        {/* Category Filters Toolbar (Sleek Horizontal Scroll) */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none no-scrollbar justify-center">
           {filterOptions.map((opt) => (
             <button
               key={opt.id}
               onClick={() => setActiveFilter(opt.id)}
-              className={`px-2.5 py-1 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1 transition shadow-md cursor-pointer border ${
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap flex items-center gap-1 transition shadow-sm cursor-pointer border ${
                 activeFilter === opt.id
-                  ? 'bg-amber-500 text-stone-950 border-amber-300 scale-105'
-                  : 'bg-stone-900/90 hover:bg-stone-800 text-stone-300 border-stone-700/80 backdrop-blur-md'
+                  ? 'bg-amber-500 text-stone-950 border-amber-300'
+                  : 'bg-stone-950/70 hover:bg-stone-900 text-stone-400 border-stone-800 backdrop-blur-md'
               }`}
             >
               <span>{opt.icon}</span>

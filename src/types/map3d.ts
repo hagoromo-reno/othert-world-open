@@ -43,9 +43,17 @@ export interface MapTerrainPolygon {
   elevation?: number;
 }
 
+export interface MapBuildingPolygon {
+  id: string;
+  name?: string;
+  points: { lat: number; lng: number }[];
+  height: number; // in meters
+}
+
 export interface MapFeatureSet {
   roads: MapRoadSegment[];
   terrains: MapTerrainPolygon[];
+  buildings?: MapBuildingPolygon[];
   centerLat: number;
   centerLng: number;
   radiusMeters: number;
@@ -59,8 +67,10 @@ export interface Map3DMeshGroup {
   waterMeshes: THREE.Mesh[];
   roadMeshes: THREE.Mesh[];
   terrainMeshes: THREE.Mesh[];
+  buildingMeshes?: THREE.Mesh[];
   decorations: THREE.Object3D[];
   featureSet: MapFeatureSet;
   dispose: () => void;
   animate: (time: number) => void;
+  updateGroundTexture?: (canvas: HTMLCanvasElement) => void;
 }

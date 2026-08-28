@@ -1,114 +1,170 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Zap, Footprints, ShieldAlert, Compass, Minimize2, Maximize2, Gamepad2 } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Zap, Footprints, Compass, Minimize2, Gamepad2, Keyboard } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 
 export const VirtualJoystick: React.FC = () => {
   const { movePlayerByDelta, isJoystickEnabled } = useGame();
-  const [speedMultiplier, setSpeedMultiplier] = useState<number>(1); // 1 = Walk, 2.5 = Sprint
+  const [speedMultiplier, setSpeedMultiplier] = useState<number>(4); // Base = 4 (Walk), Sprint = 10 (Run)
   const [activeDirection, setActiveDirection] = useState<string | null>(null);
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
+
   const moveIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const keysPressedRef = useRef<Set<string>>(new Set());
 
-  // Offset per step (0.00015 deg lat ~ 16 meters)
-  const baseStep = 0.00015;
+  // Natural walking speed math:
+  // 1 degree lat ≈ 111,000 meters -> 1 meter ≈ 0.000009009 deg
+  // Human walk speed ≈ 1.4 m/s
+  // In 50ms tick (20 ticks/sec): 1.4 / 20 = 0.070 meters/tick -> ~0.00000063 deg per tick
+  const baseStepPer50ms = 0.00000063;
 
-  const startMoving = (dir: 'N' | 'S' | 'E' | 'W' | 'NE' | 'NW' | 'SE' | 'SW') => {
-    setActiveDirection(dir);
-    if (moveIntervalRef.current) clearInterval(moveIntervalRef.current);
-
-    const step = baseStep * speedMultiplier;
+  const updateContinuousMovement = useCallback(() => {
     let dLat = 0;
     let dLng = 0;
+    const mult = speedMultiplier;
+    const step = baseStepPer50ms * mult;
 
-    if (dir.includes('N')) dLat += step;
-    if (dir.includes('S')) dLat -= step;
-    if (dir.includes('E')) dLng += step;
-    if (dir.includes('W')) dLng -= step;
+    const keys = keysPressedRef.current;
 
-    // Immediate initial step
-    movePlayerByDelta(dLat, dLng);
+    if (keys.has('KeyW') || keys.has('ArrowUp') || activeDirection === 'N') {
+      dLat += step;
+    }
+    if (keys.has('KeyS') || keys.has('ArrowDown') || activeDirection === 'S') {
+      dLat -= step;
+    }
+    if (keys.has('KeyD') || keys.has('ArrowRight') || activeDirection === 'E') {
+      dLng += step;
+    }
+    if (keys.has('KeyA') || keys.has('ArrowLeft') || activeDirection === 'W') {
+      dLng -= step;
+    }
 
-    // Continuous walking interval
-    moveIntervalRef.current = setInterval(() => {
+    if (dLat !== 0 || dLng !== 0) {
+      // Normalize diagonals
+      if (dLat !== 0 && dLng !== 0) {
+        dLat *= 0.7071;
+        dLng *= 0.7071;
+      }
       movePlayerByDelta(dLat, dLng);
-    }, 280);
+    }
+  }, [speedMultiplier, activeDirection, movePlayerByDelta]);
+
+  // Tick interval when moving
+  useEffect(() => {
+    const isAnyActive = activeDirection !== null || keysPressedRef.current.size > 0;
+    if (isAnyActive) {
+      if (!moveIntervalRef.current) {
+        moveIntervalRef.current = setInterval(updateContinuousMovement, 50);
+      }
+    } else {
+      if (moveIntervalRef.current) {
+        clearInterval(moveIntervalRef.current);
+        moveIntervalRef.current = null;
+      }
+    }
+
+    return () => {
+      if (moveIntervalRef.current) {
+        clearInterval(moveIntervalRef.current);
+        moveIntervalRef.current = null;
+      }
+    };
+  }, [activeDirection, updateContinuousMovement]);
+
+  // Global Keyboard Controls (WASD / Arrows / Shift for sprint)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        keysPressedRef.current.add(e.code);
+        setActiveDirection(e.code);
+      }
+      if (e.shiftKey) {
+        setSpeedMultiplier(10);
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      keysPressedRef.current.delete(e.code);
+      if (keysPressedRef.current.size === 0) {
+        setActiveDirection(null);
+      }
+      if (!e.shiftKey && speedMultiplier > 4) {
+        setSpeedMultiplier(4);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [speedMultiplier]);
+
+  const startMoving = (dir: 'N' | 'S' | 'E' | 'W') => {
+    setActiveDirection(dir);
   };
 
   const stopMoving = () => {
     setActiveDirection(null);
-    if (moveIntervalRef.current) {
-      clearInterval(moveIntervalRef.current);
-      moveIntervalRef.current = null;
-    }
   };
-
-  useEffect(() => {
-    return () => {
-      if (moveIntervalRef.current) clearInterval(moveIntervalRef.current);
-    };
-  }, []);
 
   if (!isJoystickEnabled) return null;
 
   // Minimized floating trigger button
   if (isMinimized) {
     return (
-      <div className="fixed bottom-20 left-3 z-20 select-none">
+      <div className="fixed bottom-16 left-3 z-20 select-none">
         <button
           onClick={() => setIsMinimized(false)}
-          className="p-3 rounded-2xl bg-stone-900/90 hover:bg-stone-800 border border-amber-500/70 text-amber-400 shadow-2xl backdrop-blur-md flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-          title="Abrir Controles do Jogador"
+          className="w-10 h-10 rounded-full bg-stone-900/80 hover:bg-stone-800 border border-amber-500/60 text-amber-400 shadow-xl backdrop-blur-md flex items-center justify-center transition active:scale-95 cursor-pointer"
+          title="Abrir Controle Virtual"
         >
           <Gamepad2 className="w-5 h-5 text-amber-400" />
-          <span className="text-[11px] font-bold">D-Pad</span>
         </button>
       </div>
     );
   }
 
   return (
-    <div className="fixed bottom-20 left-3 z-20 select-none touch-none animate-in fade-in zoom-in-95">
-      <div className="bg-stone-900/90 backdrop-blur-md border border-amber-800/60 rounded-2xl p-2.5 shadow-2xl flex flex-col items-center">
-        {/* Header & Speed toggle */}
-        <div className="flex items-center justify-between w-full mb-2 gap-2 px-0.5">
-          <div className="flex items-center gap-1">
-            <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1">
-              <Compass className="w-3 h-3 text-amber-400" /> D-Pad
-            </span>
-            <button
-              onClick={() => setIsMinimized(true)}
-              className="p-1 rounded-lg text-stone-400 hover:text-stone-200 hover:bg-stone-800 transition cursor-pointer"
-              title="Minimizar D-Pad"
-            >
-              <Minimize2 className="w-3 h-3" />
-            </button>
-          </div>
+    <div className="fixed bottom-14 left-2.5 sm:bottom-16 sm:left-4 z-20 select-none touch-none animate-in fade-in zoom-in-95">
+      <div className="relative flex flex-col items-center">
+        {/* Compact Speed & Minimize Floating Badge */}
+        <div className="flex items-center gap-1.5 mb-1 bg-stone-950/70 backdrop-blur-md px-2 py-0.5 rounded-full border border-stone-800/80 shadow-md">
+          <button
+            onClick={() => setSpeedMultiplier((prev) => (prev === 4 ? 10 : 4))}
+            className={`text-[9px] font-black px-1.5 py-0.2 rounded-full flex items-center gap-0.5 transition cursor-pointer ${
+              speedMultiplier > 4
+                ? 'bg-amber-500 text-stone-950 font-bold'
+                : 'text-stone-400 hover:text-stone-200'
+            }`}
+            title="Alternar Velocidade (4x / 10x)"
+          >
+            <Zap className="w-2.5 h-2.5 text-amber-400" />
+            <span>{speedMultiplier > 4 ? '10x' : '4x'}</span>
+          </button>
 
           <button
-            onClick={() => setSpeedMultiplier((prev) => (prev === 1 ? 2.5 : 1))}
-            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer ${
-              speedMultiplier > 1
-                ? 'bg-amber-500 text-stone-950 shadow-sm'
-                : 'bg-stone-800 text-stone-300 border border-stone-700'
-            }`}
+            onClick={() => setIsMinimized(true)}
+            className="text-stone-400 hover:text-stone-200 p-0.5"
+            title="Minimizar"
           >
-            <Zap className="w-2.5 h-2.5" />
-            {speedMultiplier > 1 ? 'Correr (2.5x)' : 'Andar (1x)'}
+            <Minimize2 className="w-2.5 h-2.5" />
           </button>
         </div>
 
-        {/* 4-Way D-Pad Matrix */}
-        <div className="relative w-28 h-28 grid grid-cols-3 grid-rows-3 gap-1 p-1 bg-stone-950/80 rounded-xl border border-stone-800">
+        {/* Ergonomic Translucent Circular D-Pad */}
+        <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-stone-950/45 backdrop-blur-md border border-stone-700/50 p-1 shadow-2xl flex items-center justify-center">
           {/* North */}
           <button
-            onMouseDown={() => startMoving('N')}
-            onMouseUp={stopMoving}
-            onTouchStart={() => startMoving('N')}
-            onTouchEnd={stopMoving}
-            className={`col-start-2 row-start-1 rounded-lg flex items-center justify-center transition border cursor-pointer ${
-              activeDirection === 'N'
-                ? 'bg-amber-500 text-stone-950 border-amber-300'
-                : 'bg-stone-800/90 text-amber-300 border-stone-700 active:bg-amber-600'
+            onPointerDown={() => startMoving('N')}
+            onPointerUp={stopMoving}
+            onPointerLeave={stopMoving}
+            className={`absolute top-1 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer select-none ${
+              activeDirection === 'N' || keysPressedRef.current.has('KeyW') || keysPressedRef.current.has('ArrowUp')
+                ? 'bg-amber-500 text-stone-950 shadow-lg scale-110'
+                : 'bg-stone-900/70 text-amber-300/80 hover:bg-stone-800/80 active:bg-amber-500 active:text-stone-950'
             }`}
           >
             <ChevronUp className="w-5 h-5" />
@@ -116,34 +172,32 @@ export const VirtualJoystick: React.FC = () => {
 
           {/* West */}
           <button
-            onMouseDown={() => startMoving('W')}
-            onMouseUp={stopMoving}
-            onTouchStart={() => startMoving('W')}
-            onTouchEnd={stopMoving}
-            className={`col-start-1 row-start-2 rounded-lg flex items-center justify-center transition border cursor-pointer ${
-              activeDirection === 'W'
-                ? 'bg-amber-500 text-stone-950 border-amber-300'
-                : 'bg-stone-800/90 text-amber-300 border-stone-700 active:bg-amber-600'
+            onPointerDown={() => startMoving('W')}
+            onPointerUp={stopMoving}
+            onPointerLeave={stopMoving}
+            className={`absolute left-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer select-none ${
+              activeDirection === 'W' || keysPressedRef.current.has('KeyA') || keysPressedRef.current.has('ArrowLeft')
+                ? 'bg-amber-500 text-stone-950 shadow-lg scale-110'
+                : 'bg-stone-900/70 text-amber-300/80 hover:bg-stone-800/80 active:bg-amber-500 active:text-stone-950'
             }`}
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
 
           {/* Center Hub */}
-          <div className="col-start-2 row-start-2 rounded-lg bg-stone-900 border border-stone-700 flex items-center justify-center">
+          <div className="w-7 h-7 rounded-full bg-stone-900/80 border border-stone-700/70 flex items-center justify-center pointer-events-none shadow-inner">
             <Footprints className="w-3.5 h-3.5 text-stone-400" />
           </div>
 
           {/* East */}
           <button
-            onMouseDown={() => startMoving('E')}
-            onMouseUp={stopMoving}
-            onTouchStart={() => startMoving('E')}
-            onTouchEnd={stopMoving}
-            className={`col-start-3 row-start-2 rounded-lg flex items-center justify-center transition border cursor-pointer ${
-              activeDirection === 'E'
-                ? 'bg-amber-500 text-stone-950 border-amber-300'
-                : 'bg-stone-800/90 text-amber-300 border-stone-700 active:bg-amber-600'
+            onPointerDown={() => startMoving('E')}
+            onPointerUp={stopMoving}
+            onPointerLeave={stopMoving}
+            className={`absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer select-none ${
+              activeDirection === 'E' || keysPressedRef.current.has('KeyD') || keysPressedRef.current.has('ArrowRight')
+                ? 'bg-amber-500 text-stone-950 shadow-lg scale-110'
+                : 'bg-stone-900/70 text-amber-300/80 hover:bg-stone-800/80 active:bg-amber-500 active:text-stone-950'
             }`}
           >
             <ChevronRight className="w-5 h-5" />
@@ -151,14 +205,13 @@ export const VirtualJoystick: React.FC = () => {
 
           {/* South */}
           <button
-            onMouseDown={() => startMoving('S')}
-            onMouseUp={stopMoving}
-            onTouchStart={() => startMoving('S')}
-            onTouchEnd={stopMoving}
-            className={`col-start-2 row-start-3 rounded-lg flex items-center justify-center transition border cursor-pointer ${
-              activeDirection === 'S'
-                ? 'bg-amber-500 text-stone-950 border-amber-300'
-                : 'bg-stone-800/90 text-amber-300 border-stone-700 active:bg-amber-600'
+            onPointerDown={() => startMoving('S')}
+            onPointerUp={stopMoving}
+            onPointerLeave={stopMoving}
+            className={`absolute bottom-1 left-1/2 -translate-x-1/2 w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer select-none ${
+              activeDirection === 'S' || keysPressedRef.current.has('KeyS') || keysPressedRef.current.has('ArrowDown')
+                ? 'bg-amber-500 text-stone-950 shadow-lg scale-110'
+                : 'bg-stone-900/70 text-amber-300/80 hover:bg-stone-800/80 active:bg-amber-500 active:text-stone-950'
             }`}
           >
             <ChevronDown className="w-5 h-5" />

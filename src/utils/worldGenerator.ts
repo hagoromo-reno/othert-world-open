@@ -1,6 +1,6 @@
 import { DUNGEONS_DATABASE } from '../data/gameData';
 import { BiomeType, Dungeon, ItemRarity, ResourceNode } from '../types/game';
-import { getBiomeAtLocation } from './gameMath';
+import { getBiomeAtLocation, getDistanceMeters } from './gameMath';
 
 // Seeded hash for reproducible yet dynamic distribution
 function hashCoords(lat: number, lng: number, salt: number): number {
@@ -18,11 +18,59 @@ function hashCoords(lat: number, lng: number, salt: number): number {
 export function generateLocalWorldNodes(
   centerLat: number,
   centerLng: number,
-  radiusMeters: number = 420
+  radiusMeters: number = 420,
+  features?: any
 ): { nodes: ResourceNode[]; dungeons: Dungeon[]; currentBiome: BiomeType } {
   const currentBiome = getBiomeAtLocation(centerLat, centerLng);
   const nodes: ResourceNode[] = [];
   const dungeons: Dungeon[] = [];
+
+  // Parse feature coordinates if available to perform coherent real-world snapping
+  const forestPoints: { lat: number; lng: number }[] = [];
+  const waterPoints: { lat: number; lng: number }[] = [];
+  const roadPoints: { lat: number; lng: number }[] = [];
+
+  if (features) {
+    if (features.terrains) {
+      features.terrains.forEach((t: any) => {
+        if (t.points && t.points.length > 0) {
+          const cat = t.category || '';
+          if (['forest', 'park', 'grass', 'wood'].includes(cat)) {
+            forestPoints.push(...t.points);
+          } else if (['water', 'river', 'lake'].includes(cat)) {
+            waterPoints.push(...t.points);
+          }
+        }
+      });
+    }
+    if (features.roads) {
+      features.roads.forEach((r: any) => {
+        if (r.points && r.points.length > 0) {
+          roadPoints.push(...r.points);
+        }
+      });
+    }
+  }
+
+  // Snapping helper: find closest point in pool within distance threshold
+  const findClosestSnappedPoint = (
+    targetLat: number,
+    targetLng: number,
+    pool: { lat: number; lng: number }[],
+    maxDistMeters: number = 100
+  ) => {
+    if (pool.length === 0) return null;
+    let closest = pool[0];
+    let minDist = Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const d = getDistanceMeters(targetLat, targetLng, pool[i].lat, pool[i].lng);
+      if (d < minDist) {
+        minDist = d;
+        closest = pool[i];
+      }
+    }
+    return minDist <= maxDistMeters ? closest : null;
+  };
 
   // Coordinate offset approximations (1 deg lat ~ 111,000m, 1 deg lng ~ 111,000m * cos(lat))
   // Clean ~80-90m grid step to prevent overlapping clusters and visual clutter
@@ -34,9 +82,6 @@ export function generateLocalWorldNodes(
   // Center coordinate rounded to grid to keep static stability while walking
   const baseLat = Math.round(centerLat / latOffsetStep) * latOffsetStep;
   const baseLng = Math.round(centerLng / lngOffsetStep) * lngOffsetStep;
-
-  // Track existing node positions to enforce minimum 45m spacing
-  const spawnedPositions: { lat: number; lng: number }[] = [];
 
   for (let dy = -gridSteps; dy <= gridSteps; dy++) {
     for (let dx = -gridSteps; dx <= gridSteps; dx++) {
@@ -60,16 +105,61 @@ export function generateLocalWorldNodes(
       const jitterX = (((cellSeed * 9301 + 49297) % 233280) / 233280 - 0.5) * 0.00015;
       const jitterY = ((((cellSeed + 13) * 9301 + 49297) % 233280) / 233280 - 0.5) * 0.00015;
 
-      const nodeLat = cellLat + jitterY;
-      const nodeLng = cellLng + jitterX;
+      let nodeLat = cellLat + jitterY;
+      let nodeLng = cellLng + jitterX;
 
       const typeRoll = ((cellSeed >> 3) % 100);
       const nodeId = `node_${cellLat.toFixed(5)}_${cellLng.toFixed(5)}`;
 
+      let nodeType: 'woodcutting' | 'mining' | 'fishing' | 'foraging' | 'hunting' = 'foraging';
+      
+      // Determine node type based on biome and typeRoll
+      if (cellBiome === 'primeval_forest' || cellBiome === 'redwood_highlands') {
+        if (typeRoll < 35) nodeType = 'woodcutting';
+        else if (typeRoll < 60) nodeType = 'foraging';
+        else if (typeRoll < 85) nodeType = 'hunting';
+        else nodeType = 'mining';
+      } else if (cellBiome === 'volcanic_crags') {
+        if (typeRoll < 55) nodeType = 'mining';
+        else nodeType = 'hunting';
+      } else if (cellBiome === 'coastal_shallows') {
+        if (typeRoll < 60) nodeType = 'fishing';
+        else nodeType = 'foraging';
+      } else if (cellBiome === 'swamp_marsh') {
+        if (typeRoll < 50) nodeType = 'foraging';
+        else nodeType = 'hunting';
+      } else if (cellBiome === 'tundra_peaks') {
+        if (typeRoll < 50) nodeType = 'mining';
+        else nodeType = 'hunting';
+      } else {
+        nodeType = 'foraging';
+      }
+
+      // Snap coordinates intelligently based on node type and real map features!
+      if (nodeType === 'woodcutting' && forestPoints.length > 0) {
+        const snap = findClosestSnappedPoint(nodeLat, nodeLng, forestPoints, 120);
+        if (snap) {
+          nodeLat = snap.lat;
+          nodeLng = snap.lng;
+        }
+      } else if (nodeType === 'fishing' && waterPoints.length > 0) {
+        const snap = findClosestSnappedPoint(nodeLat, nodeLng, waterPoints, 150);
+        if (snap) {
+          nodeLat = snap.lat;
+          nodeLng = snap.lng;
+        }
+      } else if (nodeType === 'foraging' && forestPoints.length > 0) {
+        const snap = findClosestSnappedPoint(nodeLat, nodeLng, forestPoints, 90);
+        if (snap) {
+          nodeLat = snap.lat;
+          nodeLng = snap.lng;
+        }
+      }
+
       let node: ResourceNode;
 
       if (cellBiome === 'primeval_forest' || cellBiome === 'redwood_highlands') {
-        if (typeRoll < 35) {
+        if (nodeType === 'woodcutting') {
           // Woodcutting Tree
           const isRare = typeRoll < 10;
           node = {
@@ -91,7 +181,7 @@ export function generateLocalWorldNodes(
               ? [{ itemId: 'wood_redwood', minQty: 1, maxQty: 3, chance: 1.0 }, { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 0.8 }]
               : [{ itemId: 'wood_oak', minQty: 1, maxQty: 2, chance: 1.0 }, { itemId: 'fiber_primitive', minQty: 1, maxQty: 2, chance: 0.5 }],
           };
-        } else if (typeRoll < 60) {
+        } else if (nodeType === 'foraging') {
           // Foraging Plants
           node = {
             id: nodeId,
@@ -113,7 +203,7 @@ export function generateLocalWorldNodes(
               { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 1.0 },
             ],
           };
-        } else if (typeRoll < 85) {
+        } else if (nodeType === 'hunting') {
           // Hunting Beast
           node = {
             id: nodeId,
@@ -156,7 +246,7 @@ export function generateLocalWorldNodes(
           };
         }
       } else if (cellBiome === 'volcanic_crags') {
-        if (typeRoll < 55) {
+        if (nodeType === 'mining') {
           const isObsidian = typeRoll < 20;
           node = {
             id: nodeId,
@@ -200,7 +290,7 @@ export function generateLocalWorldNodes(
           };
         }
       } else if (cellBiome === 'coastal_shallows') {
-        if (typeRoll < 60) {
+        if (nodeType === 'fishing') {
           const isDeep = typeRoll < 15;
           node = {
             id: nodeId,
@@ -247,7 +337,7 @@ export function generateLocalWorldNodes(
           };
         }
       } else if (cellBiome === 'swamp_marsh') {
-        if (typeRoll < 50) {
+        if (nodeType === 'foraging') {
           node = {
             id: nodeId,
             name: 'Cluster de Cogumelos Esporos',
@@ -291,7 +381,7 @@ export function generateLocalWorldNodes(
           };
         }
       } else if (cellBiome === 'tundra_peaks') {
-        if (typeRoll < 50) {
+        if (nodeType === 'mining') {
           node = {
             id: nodeId,
             name: 'Veio Glacial de Mithril',
@@ -360,22 +450,47 @@ export function generateLocalWorldNodes(
   }
 
   // Anchor the 3 major Dungeons nearby in different compass bearings around player
-  const dungeonPlacements = [
-    { offsetLat: 0.0018, offsetLng: 0.0012, idx: 0 },
-    { offsetLat: -0.0022, offsetLng: -0.0016, idx: 1 },
-    { offsetLat: 0.0014, offsetLng: -0.0024, idx: 2 },
-  ];
+  // If we have real road points, place the dungeons AT actual road coordinates! This is incredibly coherent!
+  let placedDungeons = 0;
+  if (roadPoints.length > 10) {
+    // Select 3 distinct road coordinates spaced out
+    const spacing = Math.floor(roadPoints.length / 4);
+    const indices = [spacing, spacing * 2, spacing * 3];
+    indices.forEach((rIdx, dIdx) => {
+      if (DUNGEONS_DATABASE[dIdx] && roadPoints[rIdx]) {
+        const dung = {
+          ...DUNGEONS_DATABASE[dIdx],
+          lat: roadPoints[rIdx].lat,
+          lng: roadPoints[rIdx].lng,
+        };
+        dungeons.push(dung);
+        placedDungeons++;
+      }
+    });
+  }
 
-  dungeonPlacements.forEach((dp) => {
-    if (DUNGEONS_DATABASE[dp.idx]) {
-      const dung = {
-        ...DUNGEONS_DATABASE[dp.idx],
-        lat: centerLat + dp.offsetLat,
-        lng: centerLng + dp.offsetLng,
-      };
-      dungeons.push(dung);
-    }
-  });
+  // Fallback to offset bearing coordinates if roadPoints are not available or not enough
+  if (placedDungeons < 3) {
+    const dungeonPlacements = [
+      { offsetLat: 0.0018, offsetLng: 0.0012, idx: 0 },
+      { offsetLat: -0.0022, offsetLng: -0.0016, idx: 1 },
+      { offsetLat: 0.0014, offsetLng: -0.0024, idx: 2 },
+    ];
+
+    dungeonPlacements.forEach((dp) => {
+      // Don't double add
+      if (dungeons.some(d => d.id === DUNGEONS_DATABASE[dp.idx].id)) return;
+      
+      if (DUNGEONS_DATABASE[dp.idx]) {
+        const dung = {
+          ...DUNGEONS_DATABASE[dp.idx],
+          lat: centerLat + dp.offsetLat,
+          lng: centerLng + dp.offsetLng,
+        };
+        dungeons.push(dung);
+      }
+    });
+  }
 
   return { nodes, dungeons, currentBiome };
 }
