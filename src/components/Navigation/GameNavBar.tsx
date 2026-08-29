@@ -18,6 +18,7 @@ import {
   X,
   Users,
   MessageSquare,
+  LocateFixed,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { calculateCombatLevel, calculateTotalLevel, formatGold } from '../../utils/gameMath';
@@ -39,6 +40,8 @@ export const GameNavBar: React.FC<{
     setViewMode,
     setIsCustomizerOpen,
     openDossier,
+    returnToGps,
+    hasMovedVirtually,
   } = useGame();
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -173,6 +176,31 @@ export const GameNavBar: React.FC<{
                 </div>
 
                 <div className="space-y-1">
+                  {/* Return to Real GPS */}
+                  <button
+                    onClick={() => {
+                      returnToGps();
+                      setIsMenuOpen(false);
+                    }}
+                    className={`w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold border flex items-center justify-between transition cursor-pointer ${
+                      hasMovedVirtually
+                        ? 'bg-cyan-950/80 border-cyan-500/70 text-cyan-300 shadow-sm'
+                        : 'hover:bg-stone-800 border-stone-800 text-stone-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <LocateFixed className="w-4 h-4 text-cyan-400" />
+                      Retornar ao GPS Real
+                    </span>
+                    <span
+                      className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                        hasMovedVirtually ? 'bg-cyan-500 text-stone-950 animate-pulse' : 'bg-stone-800 text-stone-400'
+                      }`}
+                    >
+                      {hasMovedVirtually ? 'ATIVO' : 'GPS'}
+                    </span>
+                  </button>
+
                   {/* Ark Dinosaur Dossier */}
                   <button
                     onClick={() => {

@@ -16,6 +16,7 @@ import {
   Layers,
   Map as MapIcon,
   Maximize2,
+  LocateFixed,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { build3DCharacter, Character3DModel } from '../../utils/threeCharacterBuilder';
@@ -60,6 +61,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     setIsCompanionModalOpen,
     isStealthActive,
     respawnInvisibilityRemaining,
+    returnToGps,
+    hasMovedVirtually,
   } = useGame();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1020,6 +1023,19 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           title="Centralizar Câmera no Jogador"
         >
           <Crosshair className="w-5 h-5" />
+        </button>
+
+        {/* Retornar à Localização GPS Real */}
+        <button
+          onClick={() => returnToGps()}
+          className={`w-9 h-9 rounded-full shadow-xl transition active:scale-90 cursor-pointer flex items-center justify-center border ${
+            hasMovedVirtually
+              ? 'bg-cyan-500 hover:bg-cyan-400 text-stone-950 border-cyan-200 shadow-cyan-500/50 animate-pulse'
+              : 'bg-stone-900/90 hover:bg-stone-800 text-cyan-400 border-cyan-800/60'
+          }`}
+          title="Retornar à Minha Localização GPS Real"
+        >
+          <LocateFixed className="w-5 h-5" />
         </button>
 
         {/* Dossiê de Dinossauros da Ilha (ARK) */}

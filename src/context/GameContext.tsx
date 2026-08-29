@@ -896,7 +896,54 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Return character to real physical GPS coordinate position
   const returnToGps = useCallback(() => {
-    if (realGpsCoord) {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          setRealGpsCoord({ lat, lng });
+          setIsGpsActive(true);
+          setHasMovedVirtually(false);
+          setUser((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              location: {
+                ...prev.location,
+                lat,
+                lng,
+                accuracy: pos.coords.accuracy,
+                heading: pos.coords.heading || prev.location.heading || 0,
+              },
+            };
+          });
+          sound.playVictory();
+          showToast('📍 Retornado à sua localização GPS real!');
+        },
+        (err) => {
+          console.warn('GPS query error on returnToGps:', err.message);
+          if (realGpsCoord) {
+            setHasMovedVirtually(false);
+            setUser((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                location: {
+                  ...prev.location,
+                  lat: realGpsCoord.lat,
+                  lng: realGpsCoord.lng,
+                },
+              };
+            });
+            showToast('📍 Retornado à última posição GPS conhecida.');
+          } else {
+            showToast('⚠️ Permissão de GPS necessária para retornar à sua localização real.');
+          }
+        },
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 1000 }
+      );
+    } else if (realGpsCoord) {
+      setHasMovedVirtually(false);
       setUser((prev) => {
         if (!prev) return prev;
         return {
@@ -908,10 +955,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
         };
       });
-      setHasMovedVirtually(false);
-      showToast('Retornando ao GPS real...');
+      showToast('📍 Retornado à localização GPS.');
     } else {
-      showToast('Aguardando sinal do GPS para retornar.');
+      showToast('⚠️ Geolocation não suportada no seu navegador.');
     }
   }, [realGpsCoord, showToast]);
 

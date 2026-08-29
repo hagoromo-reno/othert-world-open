@@ -20,6 +20,7 @@ import {
   Crosshair,
   Layers,
   ChevronDown,
+  LocateFixed,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { BIOMES_INFO, SKILLS_CONFIG } from '../../data/gameData';
@@ -118,6 +119,8 @@ export const GameMap: React.FC = () => {
     openDossier,
     activeCompanion,
     setIsCompanionModalOpen,
+    returnToGps,
+    hasMovedVirtually,
   } = useGame();
 
 
@@ -544,15 +547,28 @@ export const GameMap: React.FC = () => {
         )}
       </div>
 
-      {/* Floating Center On Player Button */}
+      {/* Floating Center On Player & Return to GPS Buttons */}
       <div className="absolute top-28 sm:top-24 right-3 z-10 flex flex-col gap-2">
         <button
           onClick={centerOnPlayer}
           className="px-3 py-2 rounded-xl bg-stone-900/95 hover:bg-stone-800 border border-amber-500/70 text-amber-400 text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
           title="Centralizar câmera no personagem"
         >
-          <Crosshair className="w-4 h-4 text-amber-400 animate-spin" style={{ animationDuration: '8s' }} />
+          <Crosshair className="w-4 h-4 text-amber-400" />
           <span className="hidden sm:inline">Centralizar em Mim</span>
+        </button>
+
+        <button
+          onClick={returnToGps}
+          className={`px-3 py-2 rounded-xl border text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
+            hasMovedVirtually
+              ? 'bg-cyan-950/90 hover:bg-cyan-900 border-cyan-400 text-cyan-300 shadow-cyan-500/30 animate-pulse'
+              : 'bg-stone-900/95 hover:bg-stone-800 border-cyan-800/60 text-cyan-400'
+          }`}
+          title="Retornar à Minha Localização GPS Real"
+        >
+          <LocateFixed className="w-4 h-4 text-cyan-400" />
+          <span className="hidden sm:inline">Voltar ao GPS</span>
         </button>
       </div>
 
