@@ -74,7 +74,7 @@ export const CompanionQuickHUD: React.FC<CompanionQuickHUDProps> = ({
                   </span>
                 ) : companion.command === 'harvest' ? (
                   <span className="text-[9px] font-bold text-emerald-300 bg-emerald-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-emerald-500/40">
-                    <Pickaxe className="w-2.5 h-2.5 animate-bounce" /> Garimpando
+                    <Pickaxe className="w-2.5 h-2.5 animate-bounce" /> {companion.targetNodeName || 'Garimpando'}
                   </span>
                 ) : companion.command === 'guard' ? (
                   <span className="text-[9px] font-bold text-blue-300 bg-blue-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-blue-500/40">

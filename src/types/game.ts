@@ -8,7 +8,8 @@ export type SkillType =
   | 'crafting'
   | 'cooking'
   | 'alchemy'
-  | 'combat';
+  | 'combat'
+  | 'stealth';
 
 export type BiomeType =
   | 'primeval_forest'

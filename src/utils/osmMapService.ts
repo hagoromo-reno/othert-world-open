@@ -378,180 +378,48 @@ export async function fetchMapFeatures(
   let rawData: any = null;
   let fetchedSource: 'osm' | 'procedural' = 'procedural';
 
-  const directMirrors = [
-    'https://overpass.openstreetmap.fr/api/interpreter',
-    'https://lz4.overpass-api.de/api/interpreter',
-    'https://z.overpass-api.de/api/interpreter',
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
-  ];
-
-  // Helper to race mirrors in parallel using direct fetches and CORS proxies as highly resilient fallbacks
-  const raceQuery = (queryText: string, timeoutMs: number): Promise<any> => {
-    const promises: Promise<any>[] = [];
-
-    const baseMirrors = [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.openstreetmap.fr/api/interpreter',
-      'https://lz4.overpass-api.de/api/interpreter',
-      'https://overpass.kumi.systems/api/interpreter'
-    ];
-
-    baseMirrors.forEach((mirror) => {
-      // 1. Direct GET (Bypasses OPTIONS preflight, fast and standard)
-      promises.push((async () => {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const url = `${mirror}?data=${encodeURIComponent(queryText)}`;
-          const res = await fetch(url, { signal: controller.signal });
-          clearTimeout(tid);
-          if (res.ok) {
-            const json = await res.json();
-            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
-              if (hasRoads) {
-                console.log(`[OSM Client Direct] Winner: ${mirror}`);
-                return json;
-              }
-            }
-          }
-          throw new Error('Direct GET failed');
-        } catch (err) {
-          clearTimeout(tid);
-          throw err;
-        }
-      })());
-
-      // 2. Direct POST (Simple CORS POST bypasses options preflight)
-      promises.push((async () => {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const res = await fetch(mirror, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: `data=${encodeURIComponent(queryText)}`,
-            signal: controller.signal,
-          });
-          clearTimeout(tid);
-          if (res.ok) {
-            const json = await res.json();
-            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
-              if (hasRoads) {
-                console.log(`[OSM Client Direct POST] Winner: ${mirror}`);
-                return json;
-              }
-            }
-          }
-          throw new Error('Direct POST failed');
-        } catch (err) {
-          clearTimeout(tid);
-          throw err;
-        }
-      })());
-
-      // 3. CORS Proxy Fallback: corsproxy.io (Perfect CORS wrapping)
-      promises.push((async () => {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), timeoutMs + 2000); // Give slightly more time for proxies
-        try {
-          const targetUrl = `${mirror}?data=${encodeURIComponent(queryText)}`;
-          const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`;
-          const res = await fetch(proxyUrl, { signal: controller.signal });
-          clearTimeout(tid);
-          if (res.ok) {
-            const json = await res.json();
-            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
-              if (hasRoads) {
-                console.log(`[OSM Client CORSProxy.io] Winner: ${mirror}`);
-                return json;
-              }
-            }
-          }
-          throw new Error('corsproxy.io failed');
-        } catch (err) {
-          clearTimeout(tid);
-          throw err;
-        }
-      })());
-
-      // 4. CORS Proxy Fallback: api.allorigins.win (Open-source reliable proxy)
-      promises.push((async () => {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), timeoutMs + 3000);
-        try {
-          const targetUrl = `${mirror}?data=${encodeURIComponent(queryText)}`;
-          const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
-          const res = await fetch(proxyUrl, { signal: controller.signal });
-          clearTimeout(tid);
-          if (res.ok) {
-            const json = await res.json();
-            if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-              const hasRoads = json.elements.some((el: any) => el.tags && el.tags.highway);
-              if (hasRoads) {
-                console.log(`[OSM Client AllOrigins] Winner: ${mirror}`);
-                return json;
-              }
-            }
-          }
-          throw new Error('api.allorigins.win failed');
-        } catch (err) {
-          clearTimeout(tid);
-          throw err;
-        }
-      })());
-    });
-
-    return Promise.any(promises);
-  };
-
-  // 1. TENTATIVA DIRETA CLIENT-SIDE VIA PARALLEL MIRROR RACE
-  console.log(`[OSM Client] Initiating parallel client-side mirror race...`);
-  try {
-    rawData = await raceQuery(overpassQuery, 8500);
-    fetchedSource = 'osm';
-  } catch (err) {
-    console.warn('[OSM Client Race] Full query parallel race failed. Trying simple query race...', err);
-    try {
-      const simpleQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["leisure"~"park"](${bbox}););out geom;`;
-      rawData = await raceQuery(simpleQuery, 5000);
-      fetchedSource = 'osm';
-    } catch (simpleErr) {
-      console.warn('[OSM Client Race] Simple query race failed too. Falling back to server proxy...', simpleErr);
-    }
+  // 1. Check client-side memory cache first (instant 0ms response)
+  const cachedFeatureSet = mapCache.get(getCacheKey(centerLat, centerLng));
+  if (cachedFeatureSet) {
+    console.log(`[OSM Cache] Instant hit from client memory cache for (${centerLat.toFixed(4)}, ${centerLng.toFixed(4)})`);
+    return cachedFeatureSet;
   }
 
-  // 2. BACKUP: Se as chamadas diretas do navegador falharem, tenta o Proxy do Servidor
-  if (!rawData) {
-    try {
-      console.log(`[OSM Proxy] Both direct client-side races failed. Requesting server proxy fallback...`);
-      const response = await fetch('/api/overpass-proxy', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ query: overpassQuery }),
-      });
+  // 2. Direct Server Proxy Query (Runs server-side without browser CORS restrictions, with fast 2.5s cap)
+  try {
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 4000);
 
-      if (response.ok) {
-        const json = await response.json();
-        if (json && Array.isArray(json.elements) && json.elements.length > 0) {
-          rawData = json;
-          const isProcedural = json.elements.some(
-            (el: any) => el.tags && el.tags.name && (el.tags.name === 'Avenida Imperial' || el.tags.name === 'Rio da Alvorada')
-          );
-          fetchedSource = isProcedural ? 'procedural' : 'osm';
-          console.log(`[OSM Proxy] Received map features from server proxy (Source: ${fetchedSource})`);
-        }
+    const response = await fetch('/api/overpass-proxy', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ query: overpassQuery }),
+      signal: controller.signal,
+    });
+    clearTimeout(tid);
+
+    if (response.ok) {
+      const json = await response.json();
+      if (json && Array.isArray(json.elements) && json.elements.length > 0) {
+        rawData = json;
+        const isProcedural = json.elements.some(
+          (el: any) => el.tags && el.tags.name && (el.tags.name === 'Avenida Imperial' || el.tags.name === 'Rio da Alvorada')
+        );
+        fetchedSource = isProcedural ? 'procedural' : 'osm';
+        console.log(`[OSM Map] Map features loaded successfully (Source: ${fetchedSource}, Elements: ${json.elements.length})`);
       }
-    } catch (err) {
-      console.warn(`[OSM Proxy] Server proxy endpoint failed:`, err);
     }
+  } catch (err) {
+    console.warn(`[OSM Map] Server proxy fetch error, generating procedural map:`, err);
+  }
+
+  // 3. Client-side procedural fallback if network completely failed
+  if (!rawData || !Array.isArray(rawData.elements) || rawData.elements.length === 0) {
+    const fallback = generateProceduralMapFeatures(centerLat, centerLng, radiusMeters, biome);
+    mapCache.set(cacheKey, fallback);
+    return fallback;
   }
 
   const roads: MapRoadSegment[] = [];

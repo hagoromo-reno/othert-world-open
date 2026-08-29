@@ -323,7 +323,8 @@ export const GameMap: React.FC = () => {
 
     // Render Dinosaurs if filter is 'all' or 'dino'
     if (activeFilter === 'all' || activeFilter === 'dino') {
-      dinos.forEach((dino) => {
+      const safeDinos = Array.isArray(dinos) ? dinos : [];
+      safeDinos.forEach((dino) => {
         const config = ARK_ISLAND_DINOSAURS[dino.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
         const dist = getDistanceMeters(user.location.lat, user.location.lng, dino.lat, dino.lng);
         const isWithinDinoRange = dist <= 50;

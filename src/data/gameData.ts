@@ -84,6 +84,14 @@ export const SKILLS_CONFIG: Record<
     bg: 'bg-red-950/60',
     description: 'Domine a arte da espada e escudo, desferindo golpes fatais contra chefões.',
   },
+  stealth: {
+    name: 'Stealth',
+    namePt: 'Furtividade',
+    icon: 'EyeOff',
+    color: '#a855f7',
+    bg: 'bg-violet-950/60',
+    description: 'Mova-se despercebido pela selva sem alertar os predadores e dinossauros selvagens.',
+  },
 };
 
 export const BIOMES_INFO: Record<BiomeType, BiomeInfo> = {

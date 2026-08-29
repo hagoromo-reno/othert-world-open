@@ -18,6 +18,8 @@ import { ArkDossierModal } from './components/Dinosaur/ArkDossierModal';
 import { DinoInteractionModal } from './components/Dinosaur/DinoInteractionModal';
 import { CompanionModal } from './components/Dinosaur/CompanionModal';
 import { CompanionQuickHUD } from './components/Dinosaur/CompanionQuickHUD';
+import { StealthHUD } from './components/Navigation/StealthHUD';
+import { RespawnModal } from './components/Modals/RespawnModal';
 
 const GameContainer: React.FC = () => {
   const {
@@ -135,6 +137,9 @@ const GameContainer: React.FC = () => {
         />
       )}
 
+      {/* Stealth Skill HUD & Post-Death Invisibility Countdown Indicator */}
+      {activeTab === 'map' && <StealthHUD />}
+
 
       {/* Ask to return to real location if player moved virtually */}
       {hasMovedVirtually && realGpsCoord && !dismissGpsPrompt && (
@@ -185,6 +190,7 @@ const GameContainer: React.FC = () => {
       {selectedDungeon && <DungeonEntryCard />}
       {activeDungeon && <DungeonModal />}
       <LevelUpModal />
+      <RespawnModal />
 
       {/* Dinosaur Interaction & ARK Dossier Modals */}
       <DinoInteractionModal

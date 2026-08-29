@@ -38,7 +38,11 @@ import {
   CompanionStance,
 } from '../types/dinosaur';
 import { ARK_ISLAND_DINOSAURS } from '../data/arkDinosaurDatabase';
-import { generateWildDinosaurs, stepDinosaurSimulation } from '../utils/dinosaurAIEngine';
+import {
+  generateWildDinosaurs,
+  stepDinosaurSimulation,
+  replenishWildDinosaurs,
+} from '../utils/dinosaurAIEngine';
 import {
   createTamedCompanionFromDino,
   generateCompanionHarvest,
@@ -77,6 +81,14 @@ interface GameContextType {
   notificationMsg: string | null;
   viewMode: '3d' | 'map';
   isCustomizerOpen: boolean;
+
+  // Stealth & Respawn Invisibility State
+  isStealthActive: boolean;
+  respawnInvisibilityRemaining: number;
+  isRespawnModalOpen: boolean;
+  toggleStealth: () => void;
+  respawnPlayer: (respawnType?: 'current' | 'camp') => void;
+  cancelInvisibility: () => void;
 
   // Dinosaur Living World State & Actions
   dinos: LiveDinosaur[];
@@ -164,6 +176,7 @@ const DEFAULT_INITIAL_SKILLS: Record<SkillType, { xp: number; level: number }> =
   cooking: { xp: 0, level: 1 },
   alchemy: { xp: 0, level: 1 },
   combat: { xp: 0, level: 1 },
+  stealth: { xp: 0, level: 1 },
 };
 
 const GameContext = createContext<GameContextType | null>(null);
@@ -232,6 +245,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isDossierOpen, setIsDossierOpen] = useState<boolean>(false);
   const [dossierSpeciesId, setDossierSpeciesId] = useState<string>('t_rex');
 
+  // Stealth & Respawn Invisibility System State
+  const [isStealthActive, setIsStealthActive] = useState<boolean>(false);
+  const [respawnInvisibilityRemaining, setRespawnInvisibilityRemaining] = useState<number>(0);
+  const [isRespawnModalOpen, setIsRespawnModalOpen] = useState<boolean>(false);
+
   // Party & Active Tamed Dinosaur Companion State
   const COMPANION_STORAGE_KEY = 'ark_gps_active_companion_v2';
   const [activeCompanion, setActiveCompanion] = useState<TamedCompanion | null>(() => {
@@ -255,7 +273,6 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const selectDino = useCallback((d: LiveDinosaur | null) => {
     setSelectedDino(d);
   }, []);
-
 
   const openDossier = useCallback((speciesId?: string) => {
     if (speciesId) setDossierSpeciesId(speciesId);
@@ -284,6 +301,136 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setNotificationMsg(null);
     }, 3200);
   }, []);
+
+  // Invisibility timer countdown (1-second tick)
+  useEffect(() => {
+    if (respawnInvisibilityRemaining <= 0) return;
+    const timer = setInterval(() => {
+      setRespawnInvisibilityRemaining((prev) => {
+        if (prev <= 1) {
+          showToast('🛡️ A Camuflagem Pós-Morte expirou. Você voltou a ser visível para os dinossauros selvagens.');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [respawnInvisibilityRemaining, showToast]);
+
+  // Stealth mode toggle
+  const toggleStealth = useCallback(() => {
+    if (!user) return;
+    if (user.stamina < 5 && !isStealthActive) {
+      showToast('Estamina insuficiente para entrar em Modo Furtivo (requer 5+ estamina)!');
+      return;
+    }
+    setIsStealthActive((prev) => {
+      const next = !prev;
+      if (next) {
+        sound.playFish();
+        showToast('🥷 Modo Furtivo ATIVADO. O raio de detecção dos predadores foi reduzido drasticamente!');
+      } else {
+        showToast('👁️ Modo Furtivo DESATIVADO.');
+      }
+      return next;
+    });
+  }, [user, isStealthActive, showToast]);
+
+  // Respawn Handler (Safe Respawn with 1-Minute Invisibility)
+  const respawnPlayer = useCallback((respawnType: 'current' | 'camp' = 'current') => {
+    setUser((prev) => {
+      if (!prev) return null;
+      let newLocation = { ...prev.location };
+      if (respawnType === 'camp') {
+        newLocation = { ...newLocation, lat: -23.5874, lng: -46.6576 };
+      }
+      return {
+        ...prev,
+        hp: prev.maxHp,
+        stamina: prev.maxStamina,
+        location: newLocation,
+      };
+    });
+
+    setIsRespawnModalOpen(false);
+    setRespawnInvisibilityRemaining(60); // 60 seconds (1 full minute) of post-death camouflage
+    sound.playLevelUp();
+    confetti({ particleCount: 60, spread: 70 });
+    showToast('✨ Você renasceu revigorado! Proteção de Camuflagem Pós-Morte ativada por 60 segundos.');
+  }, [showToast]);
+
+  const cancelInvisibility = useCallback(() => {
+    setRespawnInvisibilityRemaining(0);
+    showToast('🛡️ Camuflagem Pós-Morte cancelada manualmente. Dinossauros agora podem detectá-lo.');
+  }, [showToast]);
+
+  // Award XP and handle level up calculations
+  const awardXp = useCallback((skill: SkillType, amount: number) => {
+    setUser((prev) => {
+      if (!prev) return null;
+      const currentSkill = prev.skills[skill] || { xp: 0, level: 1 };
+      const newXp = currentSkill.xp + amount;
+      const oldLevel = currentSkill.level;
+      const newLevel = getLevelFromXp(newXp);
+
+      const updatedSkills = {
+        ...prev.skills,
+        [skill]: {
+          xp: newXp,
+          level: newLevel,
+        },
+      };
+
+      if (newLevel > oldLevel) {
+        // Level up event!
+        sound.playLevelUp();
+        confetti({ particleCount: 80, spread: 60, origin: { y: 0.7 } });
+        
+        setLevelUpModal({
+          skill,
+          newLevel,
+          unlockedFeatures: [
+            `Novas vantagens e multiplicadores de ${skill.toUpperCase()} desbloqueados!`,
+            `Nível total de Habilidade aumentado.`,
+          ],
+        });
+      }
+
+      return {
+        ...prev,
+        skills: updatedSkills,
+      };
+    });
+  }, []);
+
+  // Stealth stamina drain and stealth XP when near dinos
+  useEffect(() => {
+    if (!isStealthActive || !user) return;
+    const interval = setInterval(() => {
+      setUser((prev) => {
+        if (!prev) return null;
+        if (prev.stamina <= 2) {
+          setIsStealthActive(false);
+          showToast('⚠️ Estamina esgotada! Modo Furtivo desativado.');
+          return prev;
+        }
+        return { ...prev, stamina: Math.max(0, prev.stamina - 2) };
+      });
+
+      // Award stealth XP if near wild predators without getting detected
+      const nearPredator = dinos.some((d) => {
+        if (d.isDead || d.isUnconscious) return false;
+        const dist = getDistanceMeters(d.lat, d.lng, user.location.lat, user.location.lng);
+        return dist < 35;
+      });
+
+      if (nearPredator) {
+        awardXp('stealth', 14);
+      }
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [isStealthActive, user?.location.lat, user?.location.lng, dinos, awardXp, showToast]);
 
   // Community Client State & Hooks
   const [communityDiscoveries, setCommunityDiscoveries] = useState<any[]>([]);
@@ -460,24 +607,44 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Real-time Dinosaur AI & Flocking Simulation Loop (Every 700ms for high responsiveness)
   useEffect(() => {
-    if (!user || dinos.length === 0) return;
+    if (!user || !Array.isArray(dinos) || dinos.length === 0) return;
 
     const interval = setInterval(() => {
       setDinos((prevDinos) => {
-        if (prevDinos.length === 0) return prevDinos;
+        if (!Array.isArray(prevDinos) || prevDinos.length === 0) {
+          return Array.isArray(prevDinos) ? prevDinos : [];
+        }
+
+        // Calculate player invisibility & stealth factors
+        const isPlayerDead = user.hp <= 0;
+        const isPlayerInvisible = isPlayerDead || respawnInvisibilityRemaining > 0;
+        const stealthLevel = user.skills?.stealth?.level || 1;
+        const stealthMultiplier = isStealthActive
+          ? Math.max(0.18, 0.45 - (stealthLevel * 0.003))
+          : 1.0;
+
         const { updatedDinos, playerAttackedDamage, combatMessages } = stepDinosaurSimulation(
           0.7,
           prevDinos,
           herds,
           user.location.lat,
           user.location.lng,
-          user.hp
+          user.hp,
+          isPlayerInvisible,
+          stealthMultiplier
         );
 
-        if (playerAttackedDamage > 0) {
-          setUser((u) => (u ? { ...u, hp: Math.max(0, u.hp - playerAttackedDamage) } : null));
+        if (playerAttackedDamage > 0 && !isPlayerInvisible) {
+          const newHp = Math.max(0, user.hp - playerAttackedDamage);
+          setUser((u) => (u ? { ...u, hp: newHp } : null));
           sound.playMonsterHit();
           combatMessages.forEach((msg) => showToast(msg));
+
+          // If player hp reaches 0, trigger Death & Open Respawn Modal
+          if (newHp <= 0) {
+            setIsRespawnModalOpen(true);
+            showToast('☠️ Você sucumbiu aos perigos do mundo pré-histórico!');
+          }
         }
 
         // Sync selected dino if updated
@@ -491,7 +658,44 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, 700);
 
     return () => clearInterval(interval);
-  }, [user?.location.lat, user?.location.lng, user?.hp, herds, selectedDino?.id, showToast]);
+  }, [
+    user?.location.lat,
+    user?.location.lng,
+    user?.hp,
+    user?.skills?.stealth?.level,
+    respawnInvisibilityRemaining,
+    isStealthActive,
+    herds,
+    selectedDino?.id,
+    showToast,
+  ]);
+
+  // Controlled Continuous Wild Dinosaur Respawn Loop (Maintains 14-18 healthy wild population)
+  useEffect(() => {
+    if (!user) return;
+    const respawnInterval = setInterval(() => {
+      setDinos((prevDinos) => {
+        const safeDinos = Array.isArray(prevDinos) ? prevDinos : [];
+        const result = replenishWildDinosaurs(
+          safeDinos,
+          herds,
+          user.location.lat,
+          user.location.lng,
+          14,
+          18
+        );
+        if (result && Array.isArray(result.dinos)) {
+          if (result.herds && Array.isArray(result.herds)) {
+            setHerds(result.herds);
+          }
+          return result.dinos;
+        }
+        return safeDinos;
+      });
+    }, 10000); // Check and replenish every 10 seconds
+
+    return () => clearInterval(respawnInterval);
+  }, [user?.location.lat, user?.location.lng, herds]);
 
   // Real Geolocation Tracking
   useEffect(() => {
@@ -508,15 +712,25 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       
       setRealGpsCoord({ lat: geoLat, lng: geoLng });
 
+      // Ignore low accuracy GPS signals (> 80m) to avoid erratic jumps
+      if (pos.coords.accuracy > 80) {
+        return;
+      }
+
       setUser((prev) => {
         if (!prev) return prev;
         
-        // If user is actively moving virtually, do NOT teleport back!
+        // If user is actively moving virtually or teleported, do NOT snap back!
         if (hasMovedVirtuallyRef.current) {
           return prev;
         }
 
         const dist = getDistanceMeters(prev.location.lat, prev.location.lng, geoLat, geoLng);
+        // Filter out micro-jitter (< 2.5m) to prevent screen shaking and continuous map refetches
+        if (dist < 2.5) {
+          return prev;
+        }
+
         return {
           ...prev,
           location: {
@@ -527,7 +741,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
           stats: {
             ...prev.stats,
-            distanceWalkedMeters: prev.stats.distanceWalkedMeters + (dist > 2 && dist < 1000 ? dist : 0),
+            distanceWalkedMeters: prev.stats.distanceWalkedMeters + (dist >= 2.5 && dist < 1000 ? dist : 0),
           },
         };
       });
@@ -714,6 +928,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const target = biomeCoords[biome] || biomeCoords.primeval_forest;
+    setHasMovedVirtually(true);
     setUser((prev) => {
       if (!prev) return null;
       return {
@@ -729,51 +944,6 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     showToast(`Teleportado para o Bioma: ${biome}`);
   }, [showToast]);
 
-  // Award XP and handle level up calculations
-  const awardXp = useCallback((skill: SkillType, amount: number) => {
-    setUser((prev) => {
-      if (!prev) return null;
-      const currentSkill = prev.skills[skill] || { xp: 0, level: 1 };
-      const newXp = currentSkill.xp + amount;
-      const oldLevel = currentSkill.level;
-      const newLevel = getLevelFromXp(newXp);
-
-      const updatedSkills = {
-        ...prev.skills,
-        [skill]: {
-          xp: newXp,
-          level: newLevel,
-        },
-      };
-
-      if (newLevel > oldLevel) {
-        // Level up event!
-        sound.playLevelUp();
-        confetti({
-          particleCount: 80,
-          spread: 70,
-          origin: { y: 0.6 },
-          colors: ['#f59e0b', '#fbbf24', '#22c55e', '#38bdf8'],
-        });
-
-        setLevelUpModal({
-          skill,
-          newLevel,
-          unlockedFeatures: [
-            `Nível ${newLevel} atingido em ${skill.toUpperCase()}!`,
-            'Novas receitas de criação e nós de coleta habilitados.',
-            'Eficiência aprimorada e mais resistência a fadiga.',
-          ],
-        });
-      }
-
-      return {
-        ...prev,
-        skills: updatedSkills,
-      };
-    });
-  }, []);
-
   // Real-time Party Companion Autonomous Behavior & Harvesting Loop (Every 800ms)
   useEffect(() => {
     if (!user || !activeCompanion || !activeCompanion.isSummoned) return;
@@ -786,7 +956,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const playerLng = user.location.lng;
         const distToPlayer = getDistanceMeters(prevComp.lat, prevComp.lng, playerLat, playerLng);
         const config = ARK_ISLAND_DINOSAURS[prevComp.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
-        const speedMps = (config.baseSpeed || 5.0) * 1.2;
+        const speedMps = (config.baseSpeed || 5.0) * 1.35;
 
         let newLat = prevComp.lat;
         let newLng = prevComp.lng;
@@ -795,9 +965,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let newInventory = [...prevComp.inventory];
         let newWeight = prevComp.currentWeight;
         let isEncumbered = prevComp.currentWeight >= prevComp.maxWeight;
+        let targetNodeId = prevComp.targetNodeId;
+        let targetNodeName = prevComp.targetNodeName;
+        let targetLat = prevComp.targetLat;
+        let targetLng = prevComp.targetLng;
 
         // Command: FOLLOW
         if (prevComp.command === 'follow') {
+          targetNodeId = undefined;
+          targetNodeName = undefined;
+          targetLat = undefined;
+          targetLng = undefined;
+
           if (distToPlayer > 4.5) {
             const stepDist = speedMps * 0.8;
             const fraction = Math.min(1, stepDist / distToPlayer);
@@ -814,6 +993,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         else if (prevComp.command === 'harvest') {
           if (isEncumbered) {
             // Full! Return to player
+            targetNodeName = '🎒 Retornando (Mochila Cheia)';
             if (distToPlayer > 3.5) {
               const stepDist = speedMps * 0.8;
               const fraction = Math.min(1, stepDist / distToPlayer);
@@ -825,7 +1005,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
               newSpeed = 0;
             }
           } else {
-            // Find best matching nearby resource node
+            // Filter nodes by companion specialty
             let matchingNodes = nodes.filter((n) => {
               if (prevComp.harvestSpecialty === 'foliage_wood') {
                 return n.type === 'woodcutting' || n.type === 'foraging';
@@ -841,12 +1021,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             if (matchingNodes.length === 0) matchingNodes = nodes;
 
-            // Pick closest node within 60 meters
+            // Pick closest node within 120 meters
             let closestNode: ResourceNode | null = null;
             let minNodeDist = 999;
             matchingNodes.forEach((n) => {
               const d = getDistanceMeters(prevComp.lat, prevComp.lng, n.lat, n.lng);
-              if (d < minNodeDist && d <= 60) {
+              if (d < minNodeDist && d <= 120) {
                 minNodeDist = d;
                 closestNode = n;
               }
@@ -854,8 +1034,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             if (closestNode) {
               const targetNode = closestNode as ResourceNode;
-              if (minNodeDist > 3.8) {
-                // Walk towards resource node
+              targetNodeId = targetNode.id;
+              targetNodeName = targetNode.name;
+              targetLat = targetNode.lat;
+              targetLng = targetNode.lng;
+
+              if (minNodeDist > 3.5) {
+                // Directly walk towards the specific resource node coordinates!
                 const stepDist = speedMps * 0.8;
                 const fraction = Math.min(1, stepDist / minNodeDist);
                 newLat = prevComp.lat + (targetNode.lat - prevComp.lat) * fraction;
@@ -863,7 +1048,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 newSpeed = speedMps;
                 newHeading = Math.atan2(targetNode.lng - prevComp.lng, targetNode.lat - prevComp.lat) * (180 / Math.PI);
               } else {
-                // At the node: HARVEST BATCH!
+                // At the node: Gather resource batch!
                 newSpeed = 0;
                 const harvestYield = generateCompanionHarvest(prevComp.harvestSpecialty, prevComp.level);
                 
@@ -900,7 +1085,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 awardXp('foraging', Math.round(harvestYield.xp * 0.5));
               }
             } else {
-              // No nodes in range, stay near player
+              // No matching nodes in 120m radius, follow player
+              targetNodeId = undefined;
+              targetNodeName = '🌿 Procurando Recursos Próximos...';
+              targetLat = undefined;
+              targetLng = undefined;
+
               if (distToPlayer > 4.5) {
                 const stepDist = speedMps * 0.8;
                 const fraction = Math.min(1, stepDist / distToPlayer);
@@ -917,7 +1107,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // Command: GUARD (Proteger)
         else if (prevComp.command === 'guard') {
-          // Stay near player
+          targetNodeId = undefined;
+          targetNodeName = '🛡️ Em Guarda';
+          targetLat = undefined;
+          targetLng = undefined;
+
           if (distToPlayer > 5.0) {
             const stepDist = speedMps * 0.8;
             const fraction = Math.min(1, stepDist / distToPlayer);
@@ -932,6 +1126,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // Command: STAY
         else if (prevComp.command === 'stay') {
+          targetNodeId = undefined;
+          targetNodeName = '⏸️ Aguardando no Local';
           newSpeed = 0;
         }
 
@@ -944,6 +1140,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           inventory: newInventory,
           currentWeight: newWeight,
           isEncumbered,
+          targetNodeId,
+          targetNodeName,
+          targetLat,
+          targetLng,
         };
       });
     }, 800);
@@ -1533,6 +1733,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const attackDino = useCallback(
     (dinoId: string) => {
       if (!user) return;
+      if (respawnInvisibilityRemaining > 0) {
+        showToast('🛡️ Você está sob Camuflagem Pós-Morte! Cancele-a ou aguarde o tempo expirar para interagir com dinossauros.');
+        return;
+      }
       const target = dinos.find((d) => d.id === dinoId);
       if (!target || target.isDead) return;
 
@@ -1579,7 +1783,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         showToast(`⚔️ Você desferiu ${damage} de dano em ${config.name}!`);
       }
     },
-    [user, dinos, awardXp, showToast]
+    [user, dinos, respawnInvisibilityRemaining, awardXp, showToast]
   );
 
   const harvestDinoCarcass = useCallback(
@@ -1664,6 +1868,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const tranquilizeDino = useCallback(
     (dinoId: string) => {
       if (!user) return;
+      if (respawnInvisibilityRemaining > 0) {
+        showToast('🛡️ Você está sob Camuflagem Pós-Morte! Cancele-a ou aguarde o tempo expirar para disparar sedativos.');
+        return;
+      }
       const target = dinos.find((d) => d.id === dinoId);
       if (!target || target.isDead) return;
 
@@ -1701,12 +1909,16 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
     },
-    [user, dinos, showToast]
+    [user, dinos, respawnInvisibilityRemaining, showToast]
   );
 
   const tameDino = useCallback(
     (dinoId: string) => {
       if (!user) return;
+      if (respawnInvisibilityRemaining > 0) {
+        showToast('🛡️ Você está sob Camuflagem Pós-Morte! Cancele-a ou aguarde o tempo expirar para domesticar dinossauros.');
+        return;
+      }
       const target = dinos.find((d) => d.id === dinoId);
       if (!target) return;
 
@@ -1962,6 +2174,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notificationMsg,
         viewMode,
         isCustomizerOpen,
+        isStealthActive,
+        respawnInvisibilityRemaining,
+        isRespawnModalOpen,
+        toggleStealth,
+        respawnPlayer,
+        cancelInvisibility,
         dinos,
         herds,
         selectedDino,

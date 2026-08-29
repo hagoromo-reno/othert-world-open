@@ -14,6 +14,7 @@ import {
   Award,
   ChevronRight,
   Sparkles,
+  EyeOff,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { SKILLS_CONFIG } from '../../data/gameData';
@@ -31,6 +32,7 @@ const SKILL_ICONS: Record<SkillType, React.ReactNode> = {
   cooking: <UtensilsCrossed className="w-5 h-5 text-amber-500" />,
   alchemy: <FlaskConical className="w-5 h-5 text-cyan-400" />,
   combat: <Swords className="w-5 h-5 text-rose-400" />,
+  stealth: <EyeOff className="w-5 h-5 text-violet-400" />,
 };
 
 const SKILL_UNLOCKS: Record<SkillType, Array<{ level: number; description: string }>> = {
@@ -97,6 +99,13 @@ const SKILL_UNLOCKS: Record<SkillType, Array<{ level: number; description: strin
     { level: 30, description: 'Habilidade [Postura Impenetrável] (Redução de 50% dano).' },
     { level: 50, description: 'Acesso a Dungeons de Nível Supremo dos Deuses Antigos.' },
     { level: 99, description: 'Capa da Maestria em Combate (Nível de Combate 126 Máximo).' },
+  ],
+  stealth: [
+    { level: 1, description: 'Camuflagem Inicial (Reduz o raio de detecção de predadores em 40%).' },
+    { level: 15, description: 'Passo Silencioso (Reduz o raio de aggro em 60% e reduz consumo de estamina).' },
+    { level: 35, description: 'Manto da Selva (Reduz detecção em 85% e permite esgueirar-se entre manadas).' },
+    { level: 60, description: 'Mestre da Invisibilidade (Predadores só atacam se tocados a 2 metros).' },
+    { level: 99, description: 'Capa da Furtividade Primordial (Invisibilidade quase total contra todas as feras).' },
   ],
 };
 

@@ -58,6 +58,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     openDossier,
     activeCompanion,
     setIsCompanionModalOpen,
+    isStealthActive,
+    respawnInvisibilityRemaining,
   } = useGame();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -115,6 +117,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const targetHeadingRef = useRef<number>(0);
   const currentHeadingRef = useRef<number>(0);
   const lastMapFetchCoordRef = useRef<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
+  const mapFetchSeqRef = useRef<number>(0);
 
   // Pointer click detection to prevent clicking when dragging/orbiting
   const pointerDownPosRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -226,7 +229,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     camera.position.set(0, 16, 20);
     cameraRef.current = camera;
 
-    // 3. Renderer with soft shadows
+    // 3. Renderer with high performance shadows
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -235,7 +238,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     rendererRef.current = renderer;
 
     containerRef.current.innerHTML = '';
@@ -301,15 +304,17 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     scene.add(particles);
     particlesRef.current = particles;
 
-    // 8. Animation & Render Loop
+    // 8. Animation & Render Loop with high-precision timestamp
     let animationFrameId: number;
-    let clock = new THREE.Clock();
+    let lastTime = performance.now();
+    const startTime = performance.now();
     let lastHudUpdate = 0;
 
-    const animateLoop = () => {
+    const animateLoop = (currentTime: number) => {
       animationFrameId = requestAnimationFrame(animateLoop);
-      const delta = clock.getDelta();
-      const time = clock.getElapsedTime();
+      const delta = Math.min((currentTime - lastTime) / 1000, 0.1);
+      lastTime = currentTime;
+      const time = (currentTime - startTime) / 1000;
 
       // Smooth centering animation
       if (isCenteringRef.current) {
@@ -439,7 +444,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       renderer.render(scene, camera);
     };
 
-    animateLoop();
+    animateLoop(performance.now());
 
     // Resize Handler
     const handleResize = () => {
@@ -472,6 +477,26 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     player3DRef.current.updateAppearance(app);
   }, [user?.appearance]);
 
+  // Visual Cloaking & Translucency for Stealth and Post-Death Invisibility
+  useEffect(() => {
+    if (!player3DRef.current) return;
+    const isCloaked = isStealthActive || (respawnInvisibilityRemaining > 0);
+    const targetOpacity = isCloaked ? 0.35 : 1.0;
+
+    player3DRef.current.root.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        mats.forEach((m) => {
+          if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshBasicMaterial) {
+            m.transparent = isCloaked;
+            m.opacity = targetOpacity;
+            m.needsUpdate = true;
+          }
+        });
+      }
+    });
+  }, [isStealthActive, respawnInvisibilityRemaining]);
+
   // Load and Reconstruct the 3D Map Terrain & Roads based on real coordinates
   const loadMapReconstruction = useCallback(
     async (lat: number, lng: number, force: boolean = false) => {
@@ -489,6 +514,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         return;
       }
 
+      const currentSeq = ++mapFetchSeqRef.current;
+
       // Only show full loading overlay on initial mount when scene has no terrain yet
       if (!map3DMeshRef.current) {
         setIsLoadingMap(true);
@@ -498,6 +525,12 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       try {
         // Fetch real OSM vector features (roads, buildings, parks, water)
         const features = await fetchMapFeatures(lat, lng, 480, currentBiome);
+        
+        // Discard stale out-of-order map response if another fetch was initiated in the meantime
+        if (currentSeq !== mapFetchSeqRef.current) {
+          return;
+        }
+
         setFeatureSet(features);
 
         // ALWAYS center coordinate projection around the exact features anchor coordinates (features.centerLat, features.centerLng)
@@ -511,6 +544,12 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           const oldMesh = map3DMeshRef.current;
 
           const map3DGroup = build3DMapTerrain(features, anchorLat, anchorLng, currentBiome);
+          
+          if (currentSeq !== mapFetchSeqRef.current) {
+            map3DGroup.dispose();
+            return;
+          }
+
           sceneRef.current.add(map3DGroup.group);
           map3DMeshRef.current = map3DGroup;
 
@@ -524,7 +563,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
           // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping centered at anchor coordinates
           generateRealMapTileCanvas(anchorLat, anchorLng, planePhysicalSpan, currentBiome, features).then((tileCanvas) => {
-            if (map3DMeshRef.current) {
+            if (currentSeq === mapFetchSeqRef.current && map3DMeshRef.current) {
               map3DMeshRef.current.updateGroundTexture(tileCanvas);
             }
           });
@@ -536,7 +575,9 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       } catch (err) {
         console.error('Failed to reconstruct 3D map:', err);
       } finally {
-        setIsLoadingMap(false);
+        if (currentSeq === mapFetchSeqRef.current) {
+          setIsLoadingMap(false);
+        }
       }
     },
     [currentBiome]
@@ -667,7 +708,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
     // Synchronize 3D Dinosaurs at real-time GPS coordinates
     const currentDinoMap = dinos3DMapRef.current;
-    const activeDinoIds = new Set(dinos.map((d) => d.id));
+    const safeDinos = Array.isArray(dinos) ? dinos : [];
+    const activeDinoIds = new Set(safeDinos.map((d) => d.id));
 
     // Remove despawned / dead dinos
     currentDinoMap.forEach((obj, id) => {
@@ -679,7 +721,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     });
 
     // Add or update live dinosaurs
-    dinos.forEach((dino) => {
+    safeDinos.forEach((dino) => {
       const dLngMeters = (dino.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
       const dLatMeters = (dino.lat - anchorLat) * 111000;
 

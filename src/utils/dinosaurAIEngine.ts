@@ -364,21 +364,30 @@ export function generateWildDinosaurs(
 }
 
 // =========================================================================
-// REAL-TIME SIMULATION STEP (Predator-Prey, Herbivore Panic, Combat, Flocking)
+// REAL-TIME SIMULATION STEP (Predator-Prey, Dino-on-Dino Combat, Stealth & Flocking)
 // =========================================================================
 export function stepDinosaurSimulation(
   deltaSec: number,
-  dinos: LiveDinosaur[],
-  herds: DinoHerd[],
+  dinos: LiveDinosaur[] = [],
+  herds: DinoHerd[] = [],
   playerLat: number,
   playerLng: number,
   playerHp: number,
+  isPlayerInvisible: boolean = false,
+  stealthMultiplier: number = 1.0,
   features?: any
 ): { updatedDinos: LiveDinosaur[]; playerAttackedDamage: number; combatMessages: string[] } {
   let playerAttackedDamage = 0;
   const combatMessages: string[] = [];
 
-  const updatedDinos: LiveDinosaur[] = dinos
+  const safeInputDinos = Array.isArray(dinos) ? dinos : [];
+
+  // Create mutable working copy for inter-dinosaur combat calculations
+  const workingDinos: LiveDinosaur[] = safeInputDinos.map((d) => ({ ...d }));
+  const dinosMap = new Map<string, LiveDinosaur>();
+  workingDinos.forEach((d) => dinosMap.set(d.id, d));
+
+  const updatedDinos: LiveDinosaur[] = workingDinos
     .map((dino) => {
       // 0. Handle Carcass / Dead State
       if (dino.isDead || dino.state === 'dead' || dino.hp <= 0) {
@@ -419,185 +428,259 @@ export function stepDinosaurSimulation(
       }
 
       const config = ARK_ISLAND_DINOSAURS[dino.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
-    const kinematics = getDinoKinematics(config);
-    const distToPlayer = getDistanceMeters(dino.lat, dino.lng, playerLat, playerLng);
+      const kinematics = getDinoKinematics(config);
+      const distToPlayer = getDistanceMeters(dino.lat, dino.lng, playerLat, playerLng);
 
-    let nextState = dino.state;
-    let targetLat = dino.targetLat;
-    let targetLng = dino.targetLng;
-    let speed = kinematics.walkSpeed;
-    let heading = dino.heading;
-    let targetEntityId = dino.targetEntityId;
+      let nextState = dino.state;
+      let targetLat = dino.targetLat;
+      let targetLng = dino.targetLng;
+      let speed = kinematics.walkSpeed;
+      let heading = dino.heading;
+      let targetEntityId = dino.targetEntityId;
 
-    // -------------------------------------------------------------
-    // 1. HERBIVORE AI: Grazing, Social Flocking, Predator Detection
-    // -------------------------------------------------------------
-    if (config.diet === 'herbivore') {
-      // Scan for hunting predators within 35 meters
-      const threateningPredator = dinos.find((other) => {
-        if (other.id === dino.id || other.isUnconscious) return false;
-        const otherCfg = ARK_ISLAND_DINOSAURS[other.speciesId];
-        if (!otherCfg || otherCfg.diet === 'herbivore') return false;
-        const dist = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
-        return dist < 32;
-      });
+      // Effective aggro on player adjusted by invisibility and stealth skill
+      const canDetectPlayer = !isPlayerInvisible && playerHp > 0;
+      const effectiveAggroRadius = config.aggroRadius * (isPlayerInvisible ? 0 : Math.max(0.05, stealthMultiplier));
 
-      if (threateningPredator || (config.temperament === 'skittish' && distToPlayer < 16)) {
-        // PANIC SPRINT AWAY!
-        nextState = 'fleeing';
-        speed = kinematics.sprintSpeed;
-        const threatLat = threateningPredator ? threateningPredator.lat : playerLat;
-        const threatLng = threateningPredator ? threateningPredator.lng : playerLng;
-        const awayHeading = Math.atan2(dino.lat - threatLat, dino.lng - threatLng);
-        heading = awayHeading;
+      // -------------------------------------------------------------
+      // 1. HERBIVORE AI: Grazing, Social Flocking, Predator Detection
+      // -------------------------------------------------------------
+      if (config.diet === 'herbivore') {
+        // Scan for active hunting predators within 35 meters
+        const threateningPredator = workingDinos.find((other) => {
+          if (other.id === dino.id || other.isUnconscious || other.isDead) return false;
+          const otherCfg = ARK_ISLAND_DINOSAURS[other.speciesId];
+          if (!otherCfg || otherCfg.diet === 'herbivore') return false;
+          const dist = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
+          return dist < 32;
+        });
 
-        const delta = metersToGeoDelta(Math.cos(heading) * 45, Math.sin(heading) * 45, dino.lat);
-        targetLat = dino.lat + delta.dLat;
-        targetLng = dino.lng + delta.dLng;
-      } else if (config.temperament === 'defensive' && distToPlayer < 6.5 && playerHp > 0) {
-        // Defensive territorial charge
-        nextState = 'attacking';
-        speed = kinematics.sprintSpeed * 0.85;
-        targetLat = playerLat;
-        targetLng = playerLng;
-        heading = Math.atan2(playerLat - dino.lat, playerLng - dino.lng);
+        if (threateningPredator || (config.temperament === 'skittish' && canDetectPlayer && distToPlayer < 16)) {
+          // PANIC SPRINT AWAY!
+          nextState = 'fleeing';
+          speed = kinematics.sprintSpeed;
+          const threatLat = threateningPredator ? threateningPredator.lat : playerLat;
+          const threatLng = threateningPredator ? threateningPredator.lng : playerLng;
+          const awayHeading = Math.atan2(dino.lat - threatLat, dino.lng - threatLng);
+          heading = awayHeading;
 
-        if (distToPlayer < 4.0 && Date.now() - dino.lastAttackTime > 2500) {
-          const dmg = Math.round(config.baseAttack * (0.8 + Math.random() * 0.4));
-          playerAttackedDamage += dmg;
-          combatMessages.push(`⚠️ ${config.name} defendeu seu território e desferiu ${dmg} de dano!`);
-          dino.lastAttackTime = Date.now();
+          const delta = metersToGeoDelta(Math.cos(heading) * 45, Math.sin(heading) * 45, dino.lat);
+          targetLat = dino.lat + delta.dLat;
+          targetLng = dino.lng + delta.dLng;
+        } else if (config.temperament === 'defensive' && canDetectPlayer && distToPlayer < effectiveAggroRadius) {
+          // Defensive territorial charge against player
+          nextState = 'attacking';
+          speed = kinematics.sprintSpeed * 0.85;
+          targetLat = playerLat;
+          targetLng = playerLng;
+          heading = Math.atan2(playerLat - dino.lat, playerLng - dino.lng);
+
+          if (distToPlayer < 4.0 && Date.now() - dino.lastAttackTime > 2500) {
+            const dmg = Math.round(config.baseAttack * (0.8 + Math.random() * 0.4));
+            playerAttackedDamage += dmg;
+            combatMessages.push(`⚠️ ${config.name} defendeu seu território e desferiu ${dmg} de dano!`);
+            dino.lastAttackTime = Date.now();
+          }
+        } else {
+          // Peaceful Grazing / Following Herd Leader
+          if (dino.herdId && !dino.isHerdLeader) {
+            const leader = workingDinos.find((d) => d.herdId === dino.herdId && d.isHerdLeader && !d.isDead);
+            if (leader) {
+              const distToLeader = getDistanceMeters(dino.lat, dino.lng, leader.lat, leader.lng);
+              if (distToLeader > 14) {
+                speed = kinematics.sprintSpeed * 0.7;
+                targetLat = leader.lat;
+                targetLng = leader.lng;
+                heading = Math.atan2(leader.lat - dino.lat, leader.lng - dino.lng);
+                nextState = 'migrating';
+              } else if (distToLeader < 4.0) {
+                // Flocking separation: maintain personal space
+                speed = kinematics.walkSpeed * 0.4;
+                heading = Math.atan2(dino.lat - leader.lat, dino.lng - leader.lng);
+                nextState = 'grazing';
+              } else {
+                speed = kinematics.walkSpeed * 0.6;
+                heading = leader.heading;
+                nextState = 'grazing';
+              }
+            }
+          } else {
+            // Solitary or Herd Leader wandering
+            const distToTarget = getDistanceMeters(dino.lat, dino.lng, targetLat, targetLng);
+            if (distToTarget < 5 || Math.random() < 0.015) {
+              const wanderDist = 20 + Math.random() * 35;
+              const wanderAngle = Math.random() * Math.PI * 2;
+              const delta = metersToGeoDelta(Math.cos(wanderAngle) * wanderDist, Math.sin(wanderAngle) * wanderDist, dino.lat);
+              targetLat = dino.lat + delta.dLat;
+              targetLng = dino.lng + delta.dLng;
+              heading = wanderAngle;
+              nextState = Math.random() > 0.35 ? 'grazing' : 'migrating';
+              speed = kinematics.walkSpeed * (0.7 + Math.random() * 0.3);
+            }
+          }
         }
-      } else {
-        // Peaceful Grazing / Following Herd Leader
-        if (dino.herdId && !dino.isHerdLeader) {
-          const leader = dinos.find((d) => d.herdId === dino.herdId && d.isHerdLeader);
-          if (leader) {
-            const distToLeader = getDistanceMeters(dino.lat, dino.lng, leader.lat, leader.lng);
-            if (distToLeader > 14) {
-              speed = kinematics.sprintSpeed * 0.7;
-              targetLat = leader.lat;
-              targetLng = leader.lng;
-              heading = Math.atan2(leader.lat - dino.lat, leader.lng - dino.lng);
-              nextState = 'migrating';
-            } else if (distToLeader < 4.0) {
-              // Flocking separation: maintain personal space
-              speed = kinematics.walkSpeed * 0.4;
-              heading = Math.atan2(dino.lat - leader.lat, dino.lng - leader.lng);
-              nextState = 'grazing';
-            } else {
-              speed = kinematics.walkSpeed * 0.6;
-              heading = leader.heading;
-              nextState = 'grazing';
+      }
+
+      // -------------------------------------------------------------
+      // 2. CARNIVORE AI: Stalking Herds, Chasing Prey, Aggro on Player & Dino Combat
+      // -------------------------------------------------------------
+      else {
+        let targetPrey: { lat: number; lng: number; isPlayer: boolean; name: string; id: string; targetRef?: LiveDinosaur } | null = null;
+
+        // Aggro on player if in sensory radius and player is detectable
+        if (canDetectPlayer && distToPlayer <= effectiveAggroRadius) {
+          targetPrey = { lat: playerLat, lng: playerLng, isPlayer: true, name: 'Jogador', id: 'player' };
+        } else {
+          // Hunt closest live herbivore (or rival dinosaur) within 50m
+          let minPreyDist = Infinity;
+          workingDinos.forEach((other) => {
+            if (other.id === dino.id || other.isUnconscious || other.isDead || other.hp <= 0) return;
+            const otherCfg = ARK_ISLAND_DINOSAURS[other.speciesId];
+            if (!otherCfg) return;
+
+            // Target herbivores or smaller/rival carnivores
+            const isTargetable =
+              otherCfg.diet === 'herbivore' ||
+              (otherCfg.diet === 'carnivore' && config.baseAttack > otherCfg.baseAttack * 1.2);
+
+            if (isTargetable) {
+              const d = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
+              if (d < 50 && d < minPreyDist) {
+                minPreyDist = d;
+                targetPrey = {
+                  lat: other.lat,
+                  lng: other.lng,
+                  isPlayer: false,
+                  name: otherCfg.name,
+                  id: other.id,
+                  targetRef: other,
+                };
+              }
+            }
+          });
+        }
+
+        if (targetPrey) {
+          // HUNTING & PURSUIT
+          nextState = 'hunting';
+          speed = kinematics.sprintSpeed;
+          targetLat = targetPrey.lat;
+          targetLng = targetPrey.lng;
+          heading = Math.atan2(targetPrey.lat - dino.lat, targetPrey.lng - dino.lng);
+          targetEntityId = targetPrey.id;
+
+          // Attack Player
+          if (targetPrey.isPlayer && distToPlayer < 4.5 && Date.now() - dino.lastAttackTime > 2200) {
+            const dmg = Math.round(config.baseAttack * (0.85 + Math.random() * 0.3));
+            playerAttackedDamage += dmg;
+            combatMessages.push(`⚔️ ${config.name} atacou você ferozmente causando ${dmg} de dano!`);
+            dino.lastAttackTime = Date.now();
+          }
+
+          // Attack Target Dinosaur (Dino vs Dino Combat)
+          if (!targetPrey.isPlayer && targetPrey.targetRef) {
+            const preyDino = targetPrey.targetRef;
+            const distToPrey = getDistanceMeters(dino.lat, dino.lng, preyDino.lat, preyDino.lng);
+
+            if (distToPrey < 4.2 && Date.now() - dino.lastAttackTime > 2000) {
+              const preyCfg = ARK_ISLAND_DINOSAURS[preyDino.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+              const dmg = Math.round(config.baseAttack * (0.85 + Math.random() * 0.35) * (1 + dino.level * 0.02));
+              preyDino.hp = Math.max(0, preyDino.hp - dmg);
+              dino.lastAttackTime = Date.now();
+
+              // Defensive Herbivore or Rival Counter-Attack!
+              if (preyCfg.temperament === 'defensive' || preyCfg.diet === 'carnivore') {
+                const counterDmg = Math.round(preyCfg.baseAttack * (0.75 + Math.random() * 0.3) * (1 + preyDino.level * 0.02));
+                dino.hp = Math.max(0, dino.hp - counterDmg);
+                combatMessages.push(`🛡️ ${preyCfg.name} contra-atacou o ${config.name} desferindo ${counterDmg} de dano!`);
+              }
+
+              if (preyDino.hp <= 0) {
+                // Prey has died!
+                preyDino.hp = 0;
+                preyDino.isDead = true;
+                preyDino.deadAt = Date.now();
+                preyDino.state = 'dead';
+                preyDino.currentSpeed = 0;
+                nextState = 'grazing'; // Satiated / feeding
+                targetEntityId = undefined;
+                combatMessages.push(`💀 O predador ${config.name} (Nv.${dino.level}) abateu um ${preyCfg.name} (Nv.${preyDino.level}) no ecossistema!`);
+              }
             }
           }
         } else {
-          // Solitary or Herd Leader wandering
+          // Territorial Patrol
+          targetEntityId = undefined;
           const distToTarget = getDistanceMeters(dino.lat, dino.lng, targetLat, targetLng);
-          if (distToTarget < 5 || Math.random() < 0.015) {
-            const wanderDist = 20 + Math.random() * 35;
-            const wanderAngle = Math.random() * Math.PI * 2;
-            const delta = metersToGeoDelta(Math.cos(wanderAngle) * wanderDist, Math.sin(wanderAngle) * wanderDist, dino.lat);
+          if (distToTarget < 6 || Math.random() < 0.01) {
+            const roamDist = 25 + Math.random() * 45;
+            const roamAngle = Math.random() * Math.PI * 2;
+            const delta = metersToGeoDelta(Math.cos(roamAngle) * roamDist, Math.sin(roamAngle) * roamDist, dino.lat);
             targetLat = dino.lat + delta.dLat;
             targetLng = dino.lng + delta.dLng;
-            heading = wanderAngle;
-            nextState = Math.random() > 0.35 ? 'grazing' : 'migrating';
-            speed = kinematics.walkSpeed * (0.7 + Math.random() * 0.3);
+            heading = roamAngle;
+            nextState = 'patrolling';
+            speed = kinematics.walkSpeed;
           }
         }
       }
-    }
 
-    // -------------------------------------------------------------
-    // 2. CARNIVORE AI: Stalking Herds, Chasing Prey, Aggro on Player
-    // -------------------------------------------------------------
-    else {
-      let targetPrey: { lat: number; lng: number; isPlayer: boolean; name: string; id: string } | null = null;
-
-      // Aggro on player if in sensory radius
-      if (distToPlayer <= config.aggroRadius && playerHp > 0) {
-        targetPrey = { lat: playerLat, lng: playerLng, isPlayer: true, name: 'Jogador', id: 'player' };
-      } else {
-        // Hunt closest live herbivore within 45m
-        let minPreyDist = Infinity;
-        dinos.forEach((other) => {
-          if (other.id === dino.id || other.isUnconscious) return;
-          const otherCfg = ARK_ISLAND_DINOSAURS[other.speciesId];
-          if (otherCfg && otherCfg.diet === 'herbivore') {
-            const d = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
-            if (d < 45 && d < minPreyDist) {
-              minPreyDist = d;
-              targetPrey = { lat: other.lat, lng: other.lng, isPlayer: false, name: otherCfg.name, id: other.id };
-            }
-          }
-        });
-      }
-
-      if (targetPrey) {
-        // HUNTING & PURSUIT
-        nextState = 'hunting';
-        speed = kinematics.sprintSpeed;
-        targetLat = targetPrey.lat;
-        targetLng = targetPrey.lng;
-        heading = Math.atan2(targetPrey.lat - dino.lat, targetPrey.lng - dino.lng);
-        targetEntityId = targetPrey.id;
-
-        if (targetPrey.isPlayer && distToPlayer < 4.5 && Date.now() - dino.lastAttackTime > 2200) {
-          const dmg = Math.round(config.baseAttack * (0.85 + Math.random() * 0.3));
-          playerAttackedDamage += dmg;
-          combatMessages.push(`⚔️ ${config.name} atacou você ferozmente causando ${dmg} de dano!`);
-          dino.lastAttackTime = Date.now();
+      // -------------------------------------------------------------
+      // 3. Flocking & Anti-Collision Repulsion with Other Dinosaurs
+      // -------------------------------------------------------------
+      workingDinos.forEach((other) => {
+        if (other.id === dino.id) return;
+        const d = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
+        if (d < 3.5 && d > 0.01) {
+          // Soft repulsive vector
+          const pushHeading = Math.atan2(dino.lat - other.lat, dino.lng - other.lng);
+          const pushDelta = metersToGeoDelta(Math.cos(pushHeading) * 1.5, Math.sin(pushHeading) * 1.5, dino.lat);
+          targetLat += pushDelta.dLat;
+          targetLng += pushDelta.dLng;
         }
-      } else {
-        // Territorial Patrol
-        targetEntityId = undefined;
-        const distToTarget = getDistanceMeters(dino.lat, dino.lng, targetLat, targetLng);
-        if (distToTarget < 6 || Math.random() < 0.01) {
-          const roamDist = 25 + Math.random() * 45;
-          const roamAngle = Math.random() * Math.PI * 2;
-          const delta = metersToGeoDelta(Math.cos(roamAngle) * roamDist, Math.sin(roamAngle) * roamDist, dino.lat);
-          targetLat = dino.lat + delta.dLat;
-          targetLng = dino.lng + delta.dLng;
-          heading = roamAngle;
-          nextState = 'patrolling';
-          speed = kinematics.walkSpeed;
-        }
-      }
-    }
+      });
 
-    // -------------------------------------------------------------
-    // 3. Flocking & Anti-Collision Repulsion with Other Dinosaurs
-    // -------------------------------------------------------------
-    dinos.forEach((other) => {
-      if (other.id === dino.id) return;
-      const d = getDistanceMeters(dino.lat, dino.lng, other.lat, other.lng);
-      if (d < 3.5 && d > 0.01) {
-        // Soft repulsive vector
-        const pushHeading = Math.atan2(dino.lat - other.lat, dino.lng - other.lng);
-        const pushDelta = metersToGeoDelta(Math.cos(pushHeading) * 1.5, Math.sin(pushHeading) * 1.5, dino.lat);
-        targetLat += pushDelta.dLat;
-        targetLng += pushDelta.dLng;
-      }
-    });
+      // Step Lat/Lng along heading
+      const moveDist = speed * deltaSec;
+      const moveDelta = metersToGeoDelta(Math.cos(heading) * moveDist, Math.sin(heading) * moveDist, dino.lat);
 
-    // Step Lat/Lng along heading
-    const moveDist = speed * deltaSec;
-    const moveDelta = metersToGeoDelta(Math.cos(heading) * moveDist, Math.sin(heading) * moveDist, dino.lat);
-
-    return {
-      ...dino,
-      lat: dino.lat + moveDelta.dLat,
-      lng: dino.lng + moveDelta.dLng,
-      targetLat,
-      targetLng,
-      targetEntityId,
-      heading,
-      currentSpeed: speed,
-      state: nextState,
-      stateTimer: dino.stateTimer + deltaSec,
-    };
-  })
+      return {
+        ...dino,
+        lat: dino.lat + moveDelta.dLat,
+        lng: dino.lng + moveDelta.dLng,
+        targetLat,
+        targetLng,
+        targetEntityId,
+        heading,
+        currentSpeed: speed,
+        state: nextState,
+        stateTimer: dino.stateTimer + deltaSec,
+      };
+    })
     .filter((d): d is LiveDinosaur => d !== null);
 
   return { updatedDinos, playerAttackedDamage, combatMessages };
 }
+
+// Controlled Respawn: Replenish live dinosaurs if population drops below min threshold
+export function replenishWildDinosaurs(
+  currentDinos: LiveDinosaur[] = [],
+  currentHerds: DinoHerd[] = [],
+  centerLat: number,
+  centerLng: number,
+  minLivingCount: number = 14,
+  maxLivingCount: number = 18
+): { dinos: LiveDinosaur[]; herds: DinoHerd[] } {
+  const safeDinos = Array.isArray(currentDinos) ? currentDinos : [];
+  const safeHerds = Array.isArray(currentHerds) ? currentHerds : [];
+
+  const livingDinos = safeDinos.filter((d) => !d.isDead && d.hp > 0 && !d.isTamed);
+  if (livingDinos.length >= minLivingCount) {
+    return { dinos: safeDinos, herds: safeHerds };
+  }
+
+  // Generate new wild dinos to reach target population
+  const fresh = generateWildDinosaurs(centerLat, centerLng, 450, safeDinos);
+  return fresh;
+}
+

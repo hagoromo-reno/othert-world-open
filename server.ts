@@ -161,11 +161,10 @@ function generateProceduralOsmData(query: string): any {
 }
 
 const overpassEndpoints = [
-  'https://overpass.openstreetmap.fr/api/interpreter',
-  'https://z.overpass-api.de/api/interpreter',
-  'https://lz4.overpass-api.de/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter'
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://z.overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter'
 ];
 
 // Server-side Overpass Proxy Route (eliminates all browser-side CORS and timeout restrictions)
@@ -185,18 +184,18 @@ app.post('/api/overpass-proxy', async (req, res) => {
     return;
   }
 
-  console.log('[Proxy Server] Fetching real-world OpenStreetMap features via parallel mirror race...');
+  console.log('[Proxy Server] Fetching real-world OpenStreetMap features via parallel mirror race (2.5s cap)...');
 
   const bodyData = `data=${encodeURIComponent(query)}`;
   const headers = {
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     'Accept': 'application/json',
-    'User-Agent': 'RPGGame3DMapProxy/1.0 (https://ai.studio; kiryuu.reno@gmail.com)'
+    'User-Agent': 'RPGGame3DMapProxy/2.0 (https://ai.studio; kiryuu.reno@gmail.com)'
   };
 
   const mirrorPromises = overpassEndpoints.map(async (endpoint) => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout per mirror
+    const timeoutId = setTimeout(() => controller.abort(), 2500); // 2.5s fast cap per mirror
 
     try {
       const response = await fetch(endpoint, {
@@ -231,10 +230,10 @@ app.post('/api/overpass-proxy', async (req, res) => {
     res.json(winner.json);
     return;
   } catch (allFailedErr) {
-    console.warn('[Proxy Server] All Overpass live mirrors were unreachable. Synthesizing organic cartography fallback...');
+    console.warn('[Proxy Server] Overpass live mirrors were busy or timed out. Instantly generating organic cartography fallback...');
   }
 
-  // Fallback to procedural OSM data only if all live mirrors failed
+  // Instant fallback to procedural OSM data if live mirrors are congested
   const compiledData = generateProceduralOsmData(query);
   overpassCache.set(query, { data: compiledData, timestamp: Date.now() });
   res.json(compiledData);
