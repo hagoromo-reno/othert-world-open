@@ -14,6 +14,10 @@ import { DungeonModal } from './components/Dungeon/DungeonModal';
 import { DungeonEntryCard } from './components/Dungeon/DungeonEntryCard';
 import { LevelUpModal } from './components/Modals/LevelUpModal';
 import { CommunityPanel } from './components/CommunityPanel';
+import { ArkDossierModal } from './components/Dinosaur/ArkDossierModal';
+import { DinoInteractionModal } from './components/Dinosaur/DinoInteractionModal';
+import { CompanionModal } from './components/Dinosaur/CompanionModal';
+import { CompanionQuickHUD } from './components/Dinosaur/CompanionQuickHUD';
 
 const GameContainer: React.FC = () => {
   const {
@@ -28,6 +32,26 @@ const GameContainer: React.FC = () => {
     hasMovedVirtually,
     realGpsCoord,
     returnToGps,
+    selectedDino,
+    selectDino,
+    isDossierOpen,
+    dossierSpeciesId,
+    openDossier,
+    closeDossier,
+    attackDino,
+    tranquilizeDino,
+    tameDino,
+    harvestDinoCarcass,
+    activeCompanion,
+    isCompanionModalOpen,
+    setIsCompanionModalOpen,
+    summonCompanion,
+    recallCompanion,
+    setCompanionCommand,
+    setCompanionStance,
+    unloadCompanionInventory,
+    feedCompanion,
+    renameCompanion,
   } = useGame();
   const [activeTab, setActiveTab] = useState<GameTab>('map');
   const [dismissGpsPrompt, setDismissGpsPrompt] = useState(false);
@@ -48,28 +72,69 @@ const GameContainer: React.FC = () => {
       {/* Top Navigation & Stats */}
       <GameNavBar activeTab={activeTab} setActiveTab={setActiveTab} />
 
-      {/* Main Tab View Canvas */}
+      {/* Main Content Area */}
       <main className="flex-1 relative overflow-hidden pb-16">
-        {activeTab === 'map' && (
-          <div className="w-full h-full relative">
-            {viewMode === '3d' ? (
-              <ThreeWorldScene
-                onOpenCustomizer={() => setIsCustomizerOpen(true)}
-                onSwitchToMap={() => setViewMode('map')}
-              />
-            ) : (
-              <GameMap />
-            )}
-            <VirtualJoystick />
+        {/* 3D World Scene - ALWAYS MOUNTED to preserve WebGL context, loaded OSM terrain and living dinosaur flocking */}
+        <div
+          className={`w-full h-full absolute inset-0 ${
+            activeTab === 'map' && viewMode === '3d' ? 'block z-0' : 'hidden pointer-events-none'
+          }`}
+        >
+          <ThreeWorldScene
+            onOpenCustomizer={() => setIsCustomizerOpen(true)}
+            onSwitchToMap={() => setViewMode('map')}
+          />
+        </div>
+
+        {/* 2D GPS Map - ALWAYS MOUNTED to prevent re-initialization lag */}
+        <div
+          className={`w-full h-full absolute inset-0 ${
+            activeTab === 'map' && viewMode === 'map' ? 'block z-0' : 'hidden pointer-events-none'
+          }`}
+        >
+          <GameMap />
+        </div>
+
+        {/* Joystick on Map View */}
+        {activeTab === 'map' && <VirtualJoystick />}
+
+        {/* Other Tab Panels */}
+        {activeTab === 'skills' && (
+          <div className="w-full h-full relative z-10 bg-stone-950">
+            <SkillsPanel />
           </div>
         )}
-
-        {activeTab === 'skills' && <SkillsPanel />}
-        {activeTab === 'crafting' && <CraftingPanel />}
-        {activeTab === 'inventory' && <InventoryPanel />}
-        {activeTab === 'market' && <GrandExchangePanel />}
-        {activeTab === 'community' && <CommunityPanel />}
+        {activeTab === 'crafting' && (
+          <div className="w-full h-full relative z-10 bg-stone-950">
+            <CraftingPanel />
+          </div>
+        )}
+        {activeTab === 'inventory' && (
+          <div className="w-full h-full relative z-10 bg-stone-950">
+            <InventoryPanel />
+          </div>
+        )}
+        {activeTab === 'market' && (
+          <div className="w-full h-full relative z-10 bg-stone-950">
+            <GrandExchangePanel />
+          </div>
+        )}
+        {activeTab === 'community' && (
+          <div className="w-full h-full relative z-10 bg-stone-950">
+            <CommunityPanel />
+          </div>
+        )}
       </main>
+
+      {/* Active Dinosaur Companion Quick HUD */}
+      {activeCompanion && activeCompanion.isSummoned && activeTab === 'map' && (
+        <CompanionQuickHUD
+          companion={activeCompanion}
+          onOpenCompanionModal={() => setIsCompanionModalOpen(true)}
+          onQuickUnload={unloadCompanionInventory}
+        />
+      )}
+
 
       {/* Ask to return to real location if player moved virtually */}
       {hasMovedVirtually && realGpsCoord && !dismissGpsPrompt && (
@@ -120,7 +185,39 @@ const GameContainer: React.FC = () => {
       {selectedDungeon && <DungeonEntryCard />}
       {activeDungeon && <DungeonModal />}
       <LevelUpModal />
+
+      {/* Dinosaur Interaction & ARK Dossier Modals */}
+      <DinoInteractionModal
+        dino={selectedDino}
+        onClose={() => selectDino(null)}
+        onAttack={attackDino}
+        onTranquilize={tranquilizeDino}
+        onTame={tameDino}
+        onHarvest={harvestDinoCarcass}
+        onOpenDossier={(speciesId) => openDossier(speciesId)}
+        playerHp={user.hp}
+      />
+
+      <ArkDossierModal
+        isOpen={isDossierOpen}
+        onClose={closeDossier}
+        initialSpeciesId={dossierSpeciesId}
+      />
+
+      {/* Dinosaur Companion Management & Saddlebag Modal */}
+      <CompanionModal
+        companion={activeCompanion}
+        isOpen={isCompanionModalOpen}
+        onClose={() => setIsCompanionModalOpen(false)}
+        onSetCommand={setCompanionCommand}
+        onSetStance={setCompanionStance}
+        onUnloadInventory={unloadCompanionInventory}
+        onRecallToCryopod={recallCompanion}
+        onFeedCompanion={feedCompanion}
+        onRenameCompanion={renameCompanion}
+      />
     </div>
+
   );
 };
 

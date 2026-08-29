@@ -38,6 +38,7 @@ export const GameNavBar: React.FC<{
     viewMode,
     setViewMode,
     setIsCustomizerOpen,
+    openDossier,
   } = useGame();
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -172,6 +173,23 @@ export const GameNavBar: React.FC<{
                 </div>
 
                 <div className="space-y-1">
+                  {/* Ark Dinosaur Dossier */}
+                  <button
+                    onClick={() => {
+                      openDossier();
+                      setIsMenuOpen(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-bold hover:bg-emerald-950/60 border border-emerald-800/40 flex items-center justify-between text-emerald-300 transition"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span className="text-sm">🦖</span>
+                      Dossiê de Espécies (ARK)
+                    </span>
+                    <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-mono">
+                      Guia
+                    </span>
+                  </button>
+
                   {/* Customizer */}
                   <button
                     onClick={() => {

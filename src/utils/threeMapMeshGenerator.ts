@@ -748,9 +748,9 @@ export function build3DMapTerrain(
   const buildingMeshes: THREE.Mesh[] = [];
   const decorations: THREE.Object3D[] = [];
 
-  // 1. High-Detail Subdivided Topographic Base Ground Mesh (128x128 grid for smooth hills)
-  const planeSize = Math.max(featureSet.radiusMeters * 3.4, 750) * METER_SCALE;
-  const segments = 120;
+  // 1. High-Detail Subdivided Topographic Base Ground Mesh (160x160 grid for grand seamless landscapes)
+  const planeSize = Math.max(featureSet.radiusMeters * 5.0, 2400) * METER_SCALE;
+  const segments = 160;
   const baseGeo = new THREE.PlaneGeometry(planeSize, planeSize, segments, segments);
 
   // Apply continuous elevation function to every vertex
@@ -779,6 +779,19 @@ export function build3DMapTerrain(
   rootGroup.add(baseGroundMesh);
   terrainMeshes.push(baseGroundMesh);
 
+  // Outer Horizon Ground Skirt (Blends smoothly into infinite distance and fog)
+  const skirtGeo = new THREE.RingGeometry(planeSize * 0.49, planeSize * 1.8, 64);
+  const skirtMat = new THREE.MeshStandardMaterial({
+    color: palette.groundColor,
+    roughness: 0.95,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+  skirtMesh.rotation.x = -Math.PI / 2;
+  skirtMesh.position.y = -0.3;
+  rootGroup.add(skirtMesh);
+
   // 2. Reconstruct 3D Terrain Polygons (Green Areas -> Trees, Stone Areas -> Mines/Rocks, Water -> Lakes/Rivers)
   featureSet.terrains.forEach((poly) => {
     const result = createTerrainPolygonMesh(poly, centerLat, centerLng, palette, biome);
@@ -800,21 +813,21 @@ export function build3DMapTerrain(
   });
 
   // Also scatter organic trees and rock outcroppings in natural landscape around the map
-  const naturalScatters = 28;
+  const naturalScatters = 64;
   for (let s = 0; s < naturalScatters; s++) {
     const angle = (s / naturalScatters) * Math.PI * 2 + Math.sin(s) * 0.5;
-    const dist = 25 + (s % 6) * 16 + Math.cos(s * 2) * 8;
+    const dist = 18 + (s % 10) * 24 + Math.cos(s * 2) * 12;
     const nx = Math.cos(angle) * dist;
     const nz = Math.sin(angle) * dist;
 
     if (s % 3 === 0) {
       // Rock outcrop with mineral ore
-      const rock = create3DRockCluster(nx, nz, biome, palette, 0.85 + (s % 2) * 0.3);
+      const rock = create3DRockCluster(nx, nz, biome, palette, 0.85 + (s % 2) * 0.35);
       rootGroup.add(rock);
       decorations.push(rock);
     } else {
       // Lush Tree
-      const tree = create3DTree(nx, nz, biome, palette, 0.8 + (s % 3) * 0.3);
+      const tree = create3DTree(nx, nz, biome, palette, 0.85 + (s % 4) * 0.3);
       rootGroup.add(tree);
       decorations.push(tree);
     }

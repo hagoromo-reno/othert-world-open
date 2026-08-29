@@ -133,6 +133,21 @@ class AudioEngine {
     this.playTone(110, 'sawtooth', 0.2, 0.22);
   }
 
+  // Dinosaur Roar / Beast sound
+  public playDinoRoar() {
+    if (this.isMuted) return;
+    this.playTone(90, 'sawtooth', 0.35, 0.25);
+    setTimeout(() => this.playTone(130, 'sawtooth', 0.3, 0.2), 100);
+    setTimeout(() => this.playTone(70, 'sawtooth', 0.4, 0.25), 250);
+  }
+
+  // Dart Tranquilizer / Whistle
+  public playTranquilizer() {
+    if (this.isMuted) return;
+    this.playTone(880, 'sine', 0.08, 0.12);
+    setTimeout(() => this.playTone(440, 'triangle', 0.15, 0.1), 50);
+  }
+
   // Victory Fanfare
   public playVictory() {
     if (this.isMuted) return;

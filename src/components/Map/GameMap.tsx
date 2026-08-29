@@ -23,8 +23,10 @@ import {
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { BIOMES_INFO, SKILLS_CONFIG } from '../../data/gameData';
+import { ARK_ISLAND_DINOSAURS } from '../../data/arkDinosaurDatabase';
 import { calculateCombatLevel, getDistanceMeters } from '../../utils/gameMath';
 import { BiomeType, ResourceNode } from '../../types/game';
+import { LiveDinosaur } from '../../types/dinosaur';
 
 // Custom Lucide to SVG helper string for Leaflet DivIcon
 function getNodeIconSvg(type: string, rarity: string, isWithinRange: boolean): string {
@@ -91,7 +93,7 @@ function getNodeIconSvg(type: string, rarity: string, isWithinRange: boolean): s
   `;
 }
 
-type NodeFilterCategory = 'all' | 'woodcutting' | 'mining' | 'fishing' | 'foraging' | 'hunting' | 'dungeon';
+type NodeFilterCategory = 'all' | 'woodcutting' | 'mining' | 'fishing' | 'foraging' | 'hunting' | 'dungeon' | 'dino';
 
 export const GameMap: React.FC = () => {
   const {
@@ -111,7 +113,13 @@ export const GameMap: React.FC = () => {
     gpsAccuracy,
     setViewMode,
     setIsCustomizerOpen,
+    dinos,
+    selectDino,
+    openDossier,
+    activeCompanion,
+    setIsCompanionModalOpen,
   } = useGame();
+
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -312,7 +320,107 @@ export const GameMap: React.FC = () => {
         markersGroupRef.current?.addLayer(dungMarker);
       });
     }
-  }, [nodes, dungeons, selectNode, selectDungeon, user, activeFilter]);
+
+    // Render Dinosaurs if filter is 'all' or 'dino'
+    if (activeFilter === 'all' || activeFilter === 'dino') {
+      dinos.forEach((dino) => {
+        const config = ARK_ISLAND_DINOSAURS[dino.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+        const dist = getDistanceMeters(user.location.lat, user.location.lng, dino.lat, dino.lng);
+        const isWithinDinoRange = dist <= 50;
+
+        const dietBg =
+          config.diet === 'carnivore'
+            ? 'border-red-500 bg-red-950/80 text-red-300'
+            : config.diet === 'piscivore'
+            ? 'border-cyan-500 bg-cyan-950/80 text-cyan-300'
+            : 'border-emerald-500 bg-emerald-950/80 text-emerald-300';
+
+        const stateEmoji =
+          dino.state === 'attacking'
+            ? '🔥'
+            : dino.state === 'fleeing'
+            ? '💨'
+            : dino.state === 'hunting'
+            ? '🎯'
+            : dino.isUnconscious
+            ? '💤'
+            : dino.isTamed
+            ? '🌟'
+            : '🌿';
+
+        const dinoIcon = L.divIcon({
+          className: 'custom-dino-icon',
+          html: `
+            <div class="relative group cursor-pointer flex flex-col items-center justify-center -translate-x-1/2 -translate-y-1/2">
+              <span class="text-[8px] font-black uppercase tracking-tight px-1.5 py-0.2 rounded-full shadow-md border ${dietBg} whitespace-nowrap mb-0.5">
+                ${stateEmoji} ${config.name} Nv.${dino.level}
+              </span>
+              <div class="w-10 h-10 rounded-2xl bg-stone-900 border-2 ${
+                isWithinDinoRange ? 'border-amber-400 scale-110 shadow-lg shadow-amber-500/50' : 'border-stone-600 shadow-md'
+              } flex items-center justify-center text-lg transform hover:scale-120 transition-all duration-200">
+                <span>${config.diet === 'carnivore' ? '🦖' : config.temperament === 'aggressive' ? '🦕' : '🦎'}</span>
+              </div>
+            </div>
+          `,
+          iconSize: [120, 60],
+          iconAnchor: [60, 30],
+        });
+
+        const dinoMarker = L.marker([dino.lat, dino.lng], {
+          icon: dinoIcon,
+          zIndexOffset: isWithinDinoRange ? 600 : 200,
+        });
+
+        dinoMarker.on('click', () => {
+          selectDino(dino);
+        });
+        markersGroupRef.current?.addLayer(dinoMarker);
+      });
+    }
+
+    // Render Active Party Companion
+    if (activeCompanion && activeCompanion.isSummoned) {
+      const config = ARK_ISLAND_DINOSAURS[activeCompanion.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+      const cmdIcon =
+        activeCompanion.command === 'harvest'
+          ? '⛏️ Coletando'
+          : activeCompanion.command === 'guard'
+          ? '🛡️ Protegendo'
+          : activeCompanion.command === 'stay'
+          ? '🛑 Parado'
+          : '🏃 Seguindo';
+
+      const compIcon = L.divIcon({
+        className: 'custom-companion-icon',
+        html: `
+          <div class="relative group cursor-pointer flex flex-col items-center justify-center -translate-x-1/2 -translate-y-1/2">
+            <span class="text-[9px] font-black uppercase tracking-tight px-2 py-0.5 rounded-full shadow-lg border border-cyan-400 bg-cyan-950/95 text-cyan-300 whitespace-nowrap mb-0.5 flex items-center gap-1 animate-pulse">
+              👑 ${activeCompanion.customName} (${activeCompanion.currentWeight}/${activeCompanion.maxWeight}kg)
+            </span>
+            <div class="w-11 h-11 rounded-2xl bg-cyan-950/90 border-2 border-cyan-400 shadow-xl shadow-cyan-500/50 flex items-center justify-center text-xl transform hover:scale-125 transition-all">
+              <span>🦕</span>
+            </div>
+            <span class="text-[8px] font-bold text-amber-300 bg-stone-950/90 px-1.5 py-0.2 rounded border border-amber-500/50 mt-0.5">
+              ${cmdIcon}
+            </span>
+          </div>
+        `,
+        iconSize: [140, 75],
+        iconAnchor: [70, 37],
+      });
+
+      const compMarker = L.marker([activeCompanion.lat, activeCompanion.lng], {
+        icon: compIcon,
+        zIndexOffset: 950,
+      });
+
+      compMarker.on('click', () => {
+        setIsCompanionModalOpen(true);
+      });
+      markersGroupRef.current?.addLayer(compMarker);
+    }
+  }, [nodes, dungeons, dinos, activeCompanion, selectNode, selectDungeon, selectDino, setIsCompanionModalOpen, user, activeFilter]);
+
 
   const activeDistance = selectedMapNode && user
     ? getDistanceMeters(user.location.lat, user.location.lng, selectedMapNode.lat, selectedMapNode.lng)
@@ -322,6 +430,7 @@ export const GameMap: React.FC = () => {
 
   const filterOptions: { id: NodeFilterCategory; label: string; icon: string }[] = [
     { id: 'all', label: 'Todos', icon: '🌐' },
+    { id: 'dino', label: 'Dinossauros (ARK)', icon: '🦖' },
     { id: 'woodcutting', label: 'Madeira', icon: '🪵' },
     { id: 'mining', label: 'Minério', icon: '⛏️' },
     { id: 'fishing', label: 'Pesca', icon: '🐟' },

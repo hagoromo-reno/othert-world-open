@@ -25,7 +25,11 @@ export const InventoryPanel: React.FC = () => {
     useConsumable,
     discardItem,
     createMarketListing,
+    summonCompanion,
+    activeCompanion,
+    setIsCompanionModalOpen,
   } = useGame();
+
 
   const [selectedSlot, setSelectedSlot] = useState<InventorySlot | null>(null);
   const [showSellModal, setShowSellModal] = useState(false);
@@ -258,6 +262,24 @@ export const InventoryPanel: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 w-full sm:w-auto">
+                {(selectedSlot.item.id.startsWith('cryopod_') ||
+                  selectedSlot.item.name.toLowerCase().includes('criocápsula')) && (
+                  <button
+                    onClick={() => {
+                      summonCompanion(selectedSlot.item.id);
+                      setSelectedSlot(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-black transition flex items-center gap-1.5 shadow-lg border border-purple-400 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {activeCompanion && activeCompanion.isSummoned
+                        ? 'Ver Companheiro'
+                        : 'Invocar Companheiro'}
+                    </span>
+                  </button>
+                )}
+
                 {selectedSlot.item.equipSlot && (
                   <button
                     onClick={() => {
@@ -270,17 +292,20 @@ export const InventoryPanel: React.FC = () => {
                   </button>
                 )}
 
-                {selectedSlot.item.category === 'consumable' && (
-                  <button
-                    onClick={() => {
-                      useConsumable(selectedSlot.item);
-                      setSelectedSlot(null);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-                  >
-                    <Zap className="w-3.5 h-3.5" /> Consumir
-                  </button>
-                )}
+                {selectedSlot.item.category === 'consumable' &&
+                  !selectedSlot.item.id.startsWith('cryopod_') &&
+                  !selectedSlot.item.name.toLowerCase().includes('criocápsula') && (
+                    <button
+                      onClick={() => {
+                        useConsumable(selectedSlot.item);
+                        setSelectedSlot(null);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                    >
+                      <Zap className="w-3.5 h-3.5" /> Consumir
+                    </button>
+                  )}
+
 
                 <button
                   onClick={() => handleOpenSell(selectedSlot)}

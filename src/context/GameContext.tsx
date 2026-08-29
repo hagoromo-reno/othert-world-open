@@ -30,6 +30,21 @@ import {
 import { DEFAULT_CHARACTER_APPEARANCE } from '../data/characterPresets';
 import { generateLocalWorldNodes } from '../utils/worldGenerator';
 import { fetchMapFeatures } from '../utils/osmMapService';
+import {
+  LiveDinosaur,
+  DinoHerd,
+  TamedCompanion,
+  CompanionCommand,
+  CompanionStance,
+} from '../types/dinosaur';
+import { ARK_ISLAND_DINOSAURS } from '../data/arkDinosaurDatabase';
+import { generateWildDinosaurs, stepDinosaurSimulation } from '../utils/dinosaurAIEngine';
+import {
+  createTamedCompanionFromDino,
+  generateCompanionHarvest,
+  calculateCompanionInventoryWeight,
+  getItemUnitWeight,
+} from '../utils/companionService';
 
 interface LevelUpNotification {
   skill: SkillType;
@@ -62,6 +77,33 @@ interface GameContextType {
   notificationMsg: string | null;
   viewMode: '3d' | 'map';
   isCustomizerOpen: boolean;
+
+  // Dinosaur Living World State & Actions
+  dinos: LiveDinosaur[];
+  herds: DinoHerd[];
+  selectedDino: LiveDinosaur | null;
+  isDossierOpen: boolean;
+  dossierSpeciesId: string;
+  selectDino: (dino: LiveDinosaur | null) => void;
+  openDossier: (speciesId?: string) => void;
+  closeDossier: () => void;
+  attackDino: (dinoId: string) => void;
+  tranquilizeDino: (dinoId: string) => void;
+  tameDino: (dinoId: string) => void;
+  harvestDinoCarcass: (dinoId: string) => void;
+  
+  // Active Party & Dinosaur Companion
+  activeCompanion: TamedCompanion | null;
+  isCompanionModalOpen: boolean;
+  setIsCompanionModalOpen: (open: boolean) => void;
+  summonCompanion: (cryopodItemId?: string) => void;
+  recallCompanion: () => void;
+  setCompanionCommand: (command: CompanionCommand) => void;
+  setCompanionStance: (stance: CompanionStance) => void;
+  unloadCompanionInventory: () => void;
+  feedCompanion: () => void;
+  renameCompanion: (newName: string) => void;
+
   
   // Actions
   loginWithGoogle: (email?: string, name?: string) => void;
@@ -182,6 +224,47 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'3d' | 'map'>('3d');
   const [isCustomizerOpen, setIsCustomizerOpen] = useState<boolean>(false);
+
+  // Dinosaur System State
+  const [dinos, setDinos] = useState<LiveDinosaur[]>([]);
+  const [herds, setHerds] = useState<DinoHerd[]>([]);
+  const [selectedDino, setSelectedDino] = useState<LiveDinosaur | null>(null);
+  const [isDossierOpen, setIsDossierOpen] = useState<boolean>(false);
+  const [dossierSpeciesId, setDossierSpeciesId] = useState<string>('t_rex');
+
+  // Party & Active Tamed Dinosaur Companion State
+  const COMPANION_STORAGE_KEY = 'ark_gps_active_companion_v2';
+  const [activeCompanion, setActiveCompanion] = useState<TamedCompanion | null>(() => {
+    try {
+      const saved = localStorage.getItem(COMPANION_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isCompanionModalOpen, setIsCompanionModalOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (activeCompanion) {
+      localStorage.setItem(COMPANION_STORAGE_KEY, JSON.stringify(activeCompanion));
+    } else {
+      localStorage.removeItem(COMPANION_STORAGE_KEY);
+    }
+  }, [activeCompanion]);
+
+  const selectDino = useCallback((d: LiveDinosaur | null) => {
+    setSelectedDino(d);
+  }, []);
+
+
+  const openDossier = useCallback((speciesId?: string) => {
+    if (speciesId) setDossierSpeciesId(speciesId);
+    setIsDossierOpen(true);
+  }, []);
+
+  const closeDossier = useCallback(() => {
+    setIsDossierOpen(false);
+  }, []);
 
   const activeGatheringNode = nodes.find((n) => n.id === gatheringNodeId) || null;
 
@@ -321,7 +404,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Keep track of the last coordinates where world nodes were generated
   const lastWorldGenCoordRef = useRef<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
 
-  // Regenerate world only when user location shifts significantly (> 200m) or initial load
+  // Regenerate world dynamically as user moves (> 60m) or on initial load
   useEffect(() => {
     if (!user) return;
     const { lat, lng } = user.location;
@@ -333,8 +416,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lng
     );
 
-    // If already generated and moved less than 200m, keep objects completely stable
-    if (lastWorldGenCoordRef.current.lat !== 0 && distMoved < 200) {
+    // Smooth streaming: update when moved > 60m or initial load
+    if (lastWorldGenCoordRef.current.lat !== 0 && distMoved < 60) {
       return;
     }
 
@@ -342,27 +425,73 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let isCancelled = false;
     const calculatedBiome = getBiomeAtLocation(lat, lng);
 
-    fetchMapFeatures(lat, lng, 380, calculatedBiome)
+    // Instant procedural generation first so world is rendered without any delay
+    const { nodes: instantNodes, dungeons: instantDungeons, currentBiome: instantBiome } = generateLocalWorldNodes(lat, lng, 500);
+    setNodes(instantNodes);
+    setDungeons(instantDungeons);
+    setCurrentBiome(instantBiome);
+
+    const { dinos: instantDinos, herds: instantHerds } = generateWildDinosaurs(lat, lng, 500, dinos);
+    setDinos(instantDinos);
+    setHerds(instantHerds);
+
+    // Then enrich seamlessly with OSM real-world polygon snapping
+    fetchMapFeatures(lat, lng, 480, calculatedBiome)
       .then((features) => {
         if (isCancelled) return;
-        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 450, features);
+        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 500, features);
         setNodes(newNodes);
         setDungeons(newDungeons);
         setCurrentBiome(newBiome);
+
+        // Generate wild dinosaurs with realistic habitat snapping
+        const { dinos: wildDinos, herds: wildHerds } = generateWildDinosaurs(lat, lng, 500, dinos, features);
+        setDinos(wildDinos);
+        setHerds(wildHerds);
       })
       .catch((err) => {
-        console.warn('Failed to fetch features for node snapping, falling back to procedural:', err);
-        if (isCancelled) return;
-        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 450);
-        setNodes(newNodes);
-        setDungeons(newDungeons);
-        setCurrentBiome(newBiome);
+        console.warn('Map feature snapping fallback to procedural:', err);
       });
 
     return () => {
       isCancelled = true;
     };
   }, [user?.location.lat, user?.location.lng]);
+
+  // Real-time Dinosaur AI & Flocking Simulation Loop (Every 700ms for high responsiveness)
+  useEffect(() => {
+    if (!user || dinos.length === 0) return;
+
+    const interval = setInterval(() => {
+      setDinos((prevDinos) => {
+        if (prevDinos.length === 0) return prevDinos;
+        const { updatedDinos, playerAttackedDamage, combatMessages } = stepDinosaurSimulation(
+          0.7,
+          prevDinos,
+          herds,
+          user.location.lat,
+          user.location.lng,
+          user.hp
+        );
+
+        if (playerAttackedDamage > 0) {
+          setUser((u) => (u ? { ...u, hp: Math.max(0, u.hp - playerAttackedDamage) } : null));
+          sound.playMonsterHit();
+          combatMessages.forEach((msg) => showToast(msg));
+        }
+
+        // Sync selected dino if updated
+        if (selectedDino) {
+          const freshSelected = updatedDinos.find((d) => d.id === selectedDino.id);
+          if (freshSelected) setSelectedDino(freshSelected);
+        }
+
+        return updatedDinos;
+      });
+    }, 700);
+
+    return () => clearInterval(interval);
+  }, [user?.location.lat, user?.location.lng, user?.hp, herds, selectedDino?.id, showToast]);
 
   // Real Geolocation Tracking
   useEffect(() => {
@@ -644,6 +773,184 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     });
   }, []);
+
+  // Real-time Party Companion Autonomous Behavior & Harvesting Loop (Every 800ms)
+  useEffect(() => {
+    if (!user || !activeCompanion || !activeCompanion.isSummoned) return;
+
+    const compInterval = setInterval(() => {
+      setActiveCompanion((prevComp) => {
+        if (!prevComp || !prevComp.isSummoned) return prevComp;
+
+        const playerLat = user.location.lat;
+        const playerLng = user.location.lng;
+        const distToPlayer = getDistanceMeters(prevComp.lat, prevComp.lng, playerLat, playerLng);
+        const config = ARK_ISLAND_DINOSAURS[prevComp.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+        const speedMps = (config.baseSpeed || 5.0) * 1.2;
+
+        let newLat = prevComp.lat;
+        let newLng = prevComp.lng;
+        let newSpeed = 0;
+        let newHeading = prevComp.heading;
+        let newInventory = [...prevComp.inventory];
+        let newWeight = prevComp.currentWeight;
+        let isEncumbered = prevComp.currentWeight >= prevComp.maxWeight;
+
+        // Command: FOLLOW
+        if (prevComp.command === 'follow') {
+          if (distToPlayer > 4.5) {
+            const stepDist = speedMps * 0.8;
+            const fraction = Math.min(1, stepDist / distToPlayer);
+            newLat = prevComp.lat + (playerLat - prevComp.lat) * fraction;
+            newLng = prevComp.lng + (playerLng - prevComp.lng) * fraction;
+            newSpeed = speedMps;
+            newHeading = Math.atan2(playerLng - prevComp.lng, playerLat - prevComp.lat) * (180 / Math.PI);
+          } else {
+            newSpeed = 0;
+          }
+        }
+
+        // Command: HARVEST (Garimpar)
+        else if (prevComp.command === 'harvest') {
+          if (isEncumbered) {
+            // Full! Return to player
+            if (distToPlayer > 3.5) {
+              const stepDist = speedMps * 0.8;
+              const fraction = Math.min(1, stepDist / distToPlayer);
+              newLat = prevComp.lat + (playerLat - prevComp.lat) * fraction;
+              newLng = prevComp.lng + (playerLng - prevComp.lng) * fraction;
+              newSpeed = speedMps;
+              newHeading = Math.atan2(playerLng - prevComp.lng, playerLat - prevComp.lat) * (180 / Math.PI);
+            } else {
+              newSpeed = 0;
+            }
+          } else {
+            // Find best matching nearby resource node
+            let matchingNodes = nodes.filter((n) => {
+              if (prevComp.harvestSpecialty === 'foliage_wood') {
+                return n.type === 'woodcutting' || n.type === 'foraging';
+              }
+              if (prevComp.harvestSpecialty === 'minerals_metal') {
+                return n.type === 'mining';
+              }
+              if (prevComp.harvestSpecialty === 'hunting_meat') {
+                return n.type === 'hunting' || n.type === 'foraging';
+              }
+              return n.type === 'fishing' || n.type === 'foraging';
+            });
+
+            if (matchingNodes.length === 0) matchingNodes = nodes;
+
+            // Pick closest node within 60 meters
+            let closestNode: ResourceNode | null = null;
+            let minNodeDist = 999;
+            matchingNodes.forEach((n) => {
+              const d = getDistanceMeters(prevComp.lat, prevComp.lng, n.lat, n.lng);
+              if (d < minNodeDist && d <= 60) {
+                minNodeDist = d;
+                closestNode = n;
+              }
+            });
+
+            if (closestNode) {
+              const targetNode = closestNode as ResourceNode;
+              if (minNodeDist > 3.8) {
+                // Walk towards resource node
+                const stepDist = speedMps * 0.8;
+                const fraction = Math.min(1, stepDist / minNodeDist);
+                newLat = prevComp.lat + (targetNode.lat - prevComp.lat) * fraction;
+                newLng = prevComp.lng + (targetNode.lng - prevComp.lng) * fraction;
+                newSpeed = speedMps;
+                newHeading = Math.atan2(targetNode.lng - prevComp.lng, targetNode.lat - prevComp.lat) * (180 / Math.PI);
+              } else {
+                // At the node: HARVEST BATCH!
+                newSpeed = 0;
+                const harvestYield = generateCompanionHarvest(prevComp.harvestSpecialty, prevComp.level);
+                
+                harvestYield.items.forEach((drop) => {
+                  const dbItem = ITEMS_DATABASE[drop.itemId];
+                  const existing = newInventory.find((i) => i.itemId === drop.itemId);
+                  if (existing) {
+                    existing.quantity += drop.quantity;
+                  } else {
+                    newInventory.push({
+                      itemId: drop.itemId,
+                      itemName: dbItem ? dbItem.name : drop.itemId,
+                      itemIcon: dbItem ? dbItem.icon : '📦',
+                      quantity: drop.quantity,
+                      unitWeight: getItemUnitWeight(drop.itemId),
+                    });
+                  }
+                });
+
+                newWeight = calculateCompanionInventoryWeight(newInventory);
+
+                // Check if reached max weight
+                if (newWeight >= prevComp.maxWeight) {
+                  isEncumbered = true;
+                  sound.playLevelUp();
+                  showToast(
+                    `⚠️ ${prevComp.customName} atingiu a Carga Máxima (${newWeight}kg/${prevComp.maxWeight}kg)! Retornando ao jogador para desabastecer.`
+                  );
+                } else {
+                  sound.playChop();
+                }
+
+                // Award gathering XP to player
+                awardXp('foraging', Math.round(harvestYield.xp * 0.5));
+              }
+            } else {
+              // No nodes in range, stay near player
+              if (distToPlayer > 4.5) {
+                const stepDist = speedMps * 0.8;
+                const fraction = Math.min(1, stepDist / distToPlayer);
+                newLat = prevComp.lat + (playerLat - prevComp.lat) * fraction;
+                newLng = prevComp.lng + (playerLng - prevComp.lng) * fraction;
+                newSpeed = speedMps;
+                newHeading = Math.atan2(playerLng - prevComp.lng, playerLat - prevComp.lat) * (180 / Math.PI);
+              } else {
+                newSpeed = 0;
+              }
+            }
+          }
+        }
+
+        // Command: GUARD (Proteger)
+        else if (prevComp.command === 'guard') {
+          // Stay near player
+          if (distToPlayer > 5.0) {
+            const stepDist = speedMps * 0.8;
+            const fraction = Math.min(1, stepDist / distToPlayer);
+            newLat = prevComp.lat + (playerLat - prevComp.lat) * fraction;
+            newLng = prevComp.lng + (playerLng - prevComp.lng) * fraction;
+            newSpeed = speedMps;
+            newHeading = Math.atan2(playerLng - prevComp.lng, playerLat - prevComp.lat) * (180 / Math.PI);
+          } else {
+            newSpeed = 0;
+          }
+        }
+
+        // Command: STAY
+        else if (prevComp.command === 'stay') {
+          newSpeed = 0;
+        }
+
+        return {
+          ...prevComp,
+          lat: newLat,
+          lng: newLng,
+          currentSpeed: newSpeed,
+          heading: newHeading,
+          inventory: newInventory,
+          currentWeight: newWeight,
+          isEncumbered,
+        };
+      });
+    }, 800);
+
+    return () => clearInterval(compInterval);
+  }, [user, activeCompanion?.isSummoned, nodes, showToast, awardXp]);
+
 
   // Add Item to Inventory
   const addItemToInventory = useCallback((item: GameItem, quantity: number) => {
@@ -1222,6 +1529,412 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const selectDungeon = useCallback((dung: Dungeon | null) => setSelectedDungeon(dung), []);
   const closeLevelUpModal = useCallback(() => setLevelUpModal(null), []);
 
+  // Dinosaur Combat & Interaction Handlers
+  const attackDino = useCallback(
+    (dinoId: string) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target || target.isDead) return;
+
+      const config = ARK_ISLAND_DINOSAURS[target.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+      const combatLvl = user.skills.combat?.level || 1;
+      const weaponDmg = user.equipment?.weapon?.stats?.attack || 12;
+      const playerAttack = weaponDmg + combatLvl * 2;
+      const damage = Math.max(5, Math.round(playerAttack * (0.85 + Math.random() * 0.3) - config.baseDefense * 0.2));
+
+      const remainingHp = Math.max(0, target.hp - damage);
+      sound.playSlash();
+
+      if (remainingHp <= 0) {
+        // Dinosaur Slain -> Turns into Carcass on ground for looting!
+        sound.playMonsterHit();
+        showToast(`☠️ ${config.name} Nv.${target.level} foi abatido! A carcaça permanece no chão para você colher recursos.`);
+
+        awardXp('combat', Math.round(config.baseHp * 1.5));
+
+        const deadDino: LiveDinosaur = {
+          ...target,
+          hp: 0,
+          isDead: true,
+          deadAt: Date.now(),
+          state: 'dead',
+          currentSpeed: 0,
+        };
+
+        setDinos((prev) => prev.map((d) => (d.id === dinoId ? deadDino : d)));
+        setSelectedDino(deadDino);
+      } else {
+        // Dino damaged & triggered aggro/flee
+        sound.playDinoRoar();
+        setDinos((prev) =>
+          prev.map((d) => {
+            if (d.id !== dinoId) return d;
+            return {
+              ...d,
+              hp: remainingHp,
+              state: config.diet === 'herbivore' ? 'fleeing' : 'attacking',
+            };
+          })
+        );
+        showToast(`⚔️ Você desferiu ${damage} de dano em ${config.name}!`);
+      }
+    },
+    [user, dinos, awardXp, showToast]
+  );
+
+  const harvestDinoCarcass = useCallback(
+    (dinoId: string) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target) return;
+
+      const config = ARK_ISLAND_DINOSAURS[target.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+
+      // 1. Guaranteed Basic Harvest (Meat, Hide, Bone)
+      const rawMeatItem: GameItem = (ITEMS_DATABASE as Record<string, GameItem>)['raw_meat'] || {
+        id: 'raw_meat',
+        name: 'Carne Crua',
+        description: 'Carne fresca colhida de dinossauro.',
+        icon: '🥩',
+        rarity: 'common',
+        category: 'material',
+        value: 10,
+        stackable: true,
+      };
+      const hideItem: GameItem = (ITEMS_DATABASE as Record<string, GameItem>)['hide'] || {
+        id: 'hide',
+        name: 'Couro Resistente',
+        description: 'Couro espesso de réptil pré-histórico.',
+        icon: '🛡️',
+        rarity: 'common',
+        category: 'material',
+        value: 12,
+        stackable: true,
+      };
+      const boneItem: GameItem = (ITEMS_DATABASE as Record<string, GameItem>)['bone'] || {
+        id: 'bone',
+        name: 'Ossos Fósseis',
+        description: 'Ossos densos usados para ferramentas e armas.',
+        icon: '🦴',
+        rarity: 'uncommon',
+        category: 'material',
+        value: 15,
+        stackable: true,
+      };
+
+      const meatQty = Math.floor(Math.random() * 8) + 6;
+      const hideQty = Math.floor(Math.random() * 12) + 8;
+      const boneQty = Math.floor(Math.random() * 6) + 4;
+
+      addItemToInventory(rawMeatItem, meatQty);
+      addItemToInventory(hideItem, hideQty);
+      addItemToInventory(boneItem, boneQty);
+
+      // 2. Extra Special Drops & Prime Meat
+      config.drops.forEach((drop) => {
+        if (Math.random() <= drop.chance) {
+          const qty = Math.floor(Math.random() * (drop.maxQty - drop.minQty + 1)) + drop.minQty;
+          const dropItem: GameItem = (ITEMS_DATABASE as Record<string, GameItem>)[drop.itemId] || {
+            id: drop.itemId,
+            name: drop.itemName,
+            description: `Recurso orgânico especial de ${config.name}.`,
+            icon: '🦖',
+            rarity: 'rare',
+            category: 'material',
+            value: 40,
+            stackable: true,
+          };
+          addItemToInventory(dropItem, qty);
+        }
+      });
+
+      // Grant Hunting XP & Feedback
+      awardXp('hunting', Math.round(config.baseHp * 2 + target.level * 25));
+      sound.playVictory();
+      confetti({ particleCount: 45, spread: 70, origin: { y: 0.6 } });
+      showToast(`🥩 Carcaça de ${config.name} colhida! +${meatQty} Carne, +${hideQty} Couro, +${boneQty} Ossos adicionados à mochila.`);
+
+      // Remove carcass from world
+      setDinos((prev) => prev.filter((d) => d.id !== dinoId));
+      setSelectedDino(null);
+    },
+    [user, dinos, addItemToInventory, awardXp, showToast]
+  );
+
+  const tranquilizeDino = useCallback(
+    (dinoId: string) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target || target.isDead) return;
+
+      const config = ARK_ISLAND_DINOSAURS[target.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+      const torporApplied = Math.round(35 + Math.random() * 25);
+      const newTorpor = target.torpor + torporApplied;
+      sound.playTranquilizer();
+
+      if (newTorpor >= (target.maxTorpor || 100) * 0.75) {
+        // Dinosaur knocked unconscious / sleeping!
+        sound.playLevelUp();
+        showToast(`💤 ${config.name} desmaiou e está dormindo no chão! (Torpor > 75%). Pronto para ser domesticado.`);
+        
+        const unconsciousDino: LiveDinosaur = {
+          ...target,
+          torpor: Math.min(target.maxTorpor || 100, newTorpor),
+          isUnconscious: true,
+          state: 'sleeping',
+          currentSpeed: 0,
+        };
+
+        setDinos((prev) => prev.map((d) => (d.id === dinoId ? unconsciousDino : d)));
+        setSelectedDino(unconsciousDino);
+      } else {
+        showToast(`🎯 Dardo sedativo aplicado (+${torporApplied} Torpor em ${config.name})!`);
+        setDinos((prev) =>
+          prev.map((d) => {
+            if (d.id !== dinoId) return d;
+            return {
+              ...d,
+              torpor: newTorpor,
+              state: config.diet === 'herbivore' ? 'fleeing' : 'attacking',
+            };
+          })
+        );
+      }
+    },
+    [user, dinos, showToast]
+  );
+
+  const tameDino = useCallback(
+    (dinoId: string) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target) return;
+
+      const config = ARK_ISLAND_DINOSAURS[target.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+
+      // Create Cryopod Item to put the dinosaur in user's inventory
+      const cryopodItem: GameItem = {
+        id: `cryopod_${target.speciesId}_${Date.now()}`,
+        name: `Criocápsula: ${config.name} Nv.${target.level}`,
+        description: `Criocápsula holográfica contendo um ${config.name} domesticado (Nível ${target.level}, HP Máx ${target.maxHp}, Dano ${config.baseAttack}). Leal à sua tribo!`,
+        icon: '🦕',
+        rarity: target.level >= 50 ? 'legendary' : target.level >= 25 ? 'epic' : 'rare',
+        category: 'consumable',
+        value: target.level * 75 + 250,
+        stackable: false,
+      };
+
+      // Create Companion Object
+      const companion = createTamedCompanionFromDino(
+        target.speciesId,
+        target.level,
+        target.lat,
+        target.lng,
+        target.customName || config.name,
+        cryopodItem.id
+      );
+      companion.isSummoned = true;
+      setActiveCompanion(companion);
+
+      // Add to inventory
+      addItemToInventory(cryopodItem, 1);
+
+      // Feedback & Celebrations
+      sound.playLevelUp();
+      confetti({ particleCount: 75, spread: 85, origin: { y: 0.6 } });
+      showToast(
+        `🌟 ${config.name} Nv.${target.level} foi DOMESTICADO e entrou para a sua Party como Companheiro Ativo! Criocápsula guardada na mochila.`
+      );
+
+      awardXp('combat', 500);
+      awardXp('hunting', 400);
+
+      // Remove from wild scene
+      setDinos((prev) => prev.filter((d) => d.id !== dinoId));
+      setSelectedDino(null);
+    },
+    [user, dinos, addItemToInventory, awardXp, showToast]
+  );
+
+  const summonCompanion = useCallback(
+    (cryopodItemId?: string) => {
+      if (!user) return;
+      if (activeCompanion && activeCompanion.isSummoned) {
+        showToast(`🐾 ${activeCompanion.customName} já está ativo no mundo ao seu lado!`);
+        setIsCompanionModalOpen(true);
+        return;
+      }
+
+      // If existing active companion stored
+      if (activeCompanion) {
+        const updatedComp = {
+          ...activeCompanion,
+          isSummoned: true,
+          lat: user.location.lat + 0.00004,
+          lng: user.location.lng + 0.00004,
+        };
+        setActiveCompanion(updatedComp);
+        sound.playLevelUp();
+        confetti({ particleCount: 40, spread: 60 });
+        showToast(`✨ ${activeCompanion.customName} saiu da Criocápsula e está pronto para agir!`);
+        return;
+      }
+
+      // Search in inventory for cryopod
+      const cryoSlot = user.inventory.find(
+        (slot) =>
+          slot.item.id === cryopodItemId ||
+          slot.item.id.startsWith('cryopod_') ||
+          slot.item.name.toLowerCase().includes('criocápsula')
+      );
+
+      if (cryoSlot) {
+        // Parse species
+        const idParts = cryoSlot.item.id.split('_');
+        const species = idParts[1] || 'parasaur';
+        const newComp = createTamedCompanionFromDino(
+          species,
+          15,
+          user.location.lat + 0.00004,
+          user.location.lng + 0.00004,
+          cryoSlot.item.name.replace('Criocápsula: ', '').split(' Nv.')[0],
+          cryoSlot.item.id
+        );
+        newComp.isSummoned = true;
+        setActiveCompanion(newComp);
+        sound.playLevelUp();
+        confetti({ particleCount: 40, spread: 60 });
+        showToast(`✨ ${newComp.customName} foi invocado e entrou para a sua Party!`);
+      } else {
+        showToast(`ℹ️ Nenhuma Criocápsula com dinossauro encontrada na mochila.`);
+      }
+    },
+    [user, activeCompanion, showToast]
+  );
+
+  const recallCompanion = useCallback(() => {
+    if (!activeCompanion) return;
+    setActiveCompanion((prev) => (prev ? { ...prev, isSummoned: false } : null));
+    setIsCompanionModalOpen(false);
+    sound.playLevelUp();
+    showToast(`✨ ${activeCompanion.customName} foi recolhido com segurança para a Criocápsula.`);
+  }, [activeCompanion, showToast]);
+
+  const setCompanionCommand = useCallback(
+    (command: CompanionCommand) => {
+      if (!activeCompanion) return;
+      setActiveCompanion((prev) => (prev ? { ...prev, command } : null));
+      const cmdLabels: Record<CompanionCommand, string> = {
+        follow: '🏃 Seguir Jogador',
+        harvest: '⛏️ Garimpar Recursos Próximos',
+        guard: '🛡️ Modo Protetor / Guarda',
+        stay: '🛑 Parar e Ficar Aqui',
+      };
+      showToast(`🐾 Comando alterado para: ${cmdLabels[command]}`);
+    },
+    [activeCompanion, showToast]
+  );
+
+  const setCompanionStance = useCallback(
+    (stance: CompanionStance) => {
+      if (!activeCompanion) return;
+      setActiveCompanion((prev) => (prev ? { ...prev, stance } : null));
+      showToast(`🐾 Postura alterada para: ${stance.toUpperCase()}`);
+    },
+    [activeCompanion, showToast]
+  );
+
+  const unloadCompanionInventory = useCallback(() => {
+    if (!activeCompanion || activeCompanion.inventory.length === 0) {
+      showToast(`ℹ️ O alforje do dinossauro já está vazio.`);
+      return;
+    }
+
+    const itemsToTransfer = [...activeCompanion.inventory];
+    let totalItems = 0;
+
+    itemsToTransfer.forEach((slot) => {
+      const dbItem = ITEMS_DATABASE[slot.itemId] || {
+        id: slot.itemId,
+        name: slot.itemName,
+        description: 'Recurso coletado por companheiro dinossauro.',
+        category: 'resource',
+        rarity: 'common',
+        icon: slot.itemIcon || 'Box',
+        value: 20,
+        stackable: true,
+      };
+      addItemToInventory(dbItem as GameItem, slot.quantity);
+      totalItems += slot.quantity;
+    });
+
+    const clearedWeight = activeCompanion.currentWeight;
+
+    setActiveCompanion((prev) =>
+      prev
+        ? {
+            ...prev,
+            inventory: [],
+            currentWeight: 0,
+            isEncumbered: false,
+          }
+        : null
+    );
+
+    sound.playCoins();
+    showToast(
+      `📦 Descarregados ${totalItems} itens (${clearedWeight}kg) do alforje diretamente para a sua mochila!`
+    );
+  }, [activeCompanion, addItemToInventory, showToast]);
+
+  const feedCompanion = useCallback(() => {
+    if (!activeCompanion || !user) return;
+    if (activeCompanion.hp >= activeCompanion.maxHp) {
+      showToast(`❤️ ${activeCompanion.customName} já está com a vida cheia!`);
+      return;
+    }
+
+    // Find food in user inventory
+    const foodSlot = user.inventory.find(
+      (s) =>
+        s.item.id === 'raw_meat' ||
+        s.item.id === 'raw_prime_meat' ||
+        s.item.id === 'herb_marigold' ||
+        s.item.id === 'raw_salmon'
+    );
+
+    if (!foodSlot || foodSlot.quantity <= 0) {
+      showToast(`ℹ️ Você não tem carnes ou ervas frescas na mochila para alimentar o dinossauro.`);
+      return;
+    }
+
+    // Deduct 1 food
+    discardItem(foodSlot.item.id, 1);
+
+    // Heal companion
+    const healAmount = foodSlot.item.id === 'raw_prime_meat' ? 120 : 60;
+    setActiveCompanion((prev) =>
+      prev
+        ? {
+            ...prev,
+            hp: Math.min(prev.maxHp, prev.hp + healAmount),
+          }
+        : null
+    );
+
+    sound.playCook();
+    showToast(`🍖 Você alimentou ${activeCompanion.customName} (+${healAmount} HP)!`);
+  }, [activeCompanion, user, discardItem, showToast]);
+
+  const renameCompanion = useCallback(
+    (newName: string) => {
+      if (!activeCompanion) return;
+      setActiveCompanion((prev) => (prev ? { ...prev, customName: newName } : null));
+      showToast(`🐾 Nome do dinossauro atualizado para: "${newName}"!`);
+    },
+    [activeCompanion, showToast]
+  );
+
   return (
     <GameContext.Provider
       value={{
@@ -1249,6 +1962,28 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notificationMsg,
         viewMode,
         isCustomizerOpen,
+        dinos,
+        herds,
+        selectedDino,
+        isDossierOpen,
+        dossierSpeciesId,
+        selectDino,
+        openDossier,
+        closeDossier,
+        attackDino,
+        tranquilizeDino,
+        tameDino,
+        harvestDinoCarcass,
+        activeCompanion,
+        isCompanionModalOpen,
+        setIsCompanionModalOpen,
+        summonCompanion,
+        recallCompanion,
+        setCompanionCommand,
+        setCompanionStance,
+        unloadCompanionInventory,
+        feedCompanion,
+        renameCompanion,
         loginWithGoogle,
         logout,
         toggleMute,
@@ -1289,6 +2024,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </GameContext.Provider>
   );
+
 };
 
 export const useGame = () => {

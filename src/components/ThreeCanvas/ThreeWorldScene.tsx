@@ -20,10 +20,12 @@ import {
 import { useGame } from '../../context/GameContext';
 import { build3DCharacter, Character3DModel } from '../../utils/threeCharacterBuilder';
 import { create3DResourceNode, create3DDungeonPortal, Node3DObject, Dungeon3DObject } from '../../utils/threeWorldObjects';
+import { build3DDinosaur, Dinosaur3DModel } from '../../utils/threeDinosaurBuilder';
 import { DEFAULT_CHARACTER_APPEARANCE } from '../../data/characterPresets';
 import { BIOMES_INFO } from '../../data/gameData';
 import { calculateCombatLevel, getDistanceMeters } from '../../utils/gameMath';
 import { BiomeType, ResourceNode } from '../../types/game';
+import { LiveDinosaur } from '../../types/dinosaur';
 import { build3DMapTerrain, getTerrainElevationAt, METER_SCALE } from '../../utils/threeMapMeshGenerator';
 import {
   fetchMapFeatures,
@@ -51,6 +53,11 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     activeGatheringNode,
     startGathering,
     cancelGathering,
+    dinos,
+    selectDino,
+    openDossier,
+    activeCompanion,
+    setIsCompanionModalOpen,
   } = useGame();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -61,8 +68,12 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const player3DRef = useRef<Character3DModel | null>(null);
   const nodes3DMapRef = useRef<Map<string, Node3DObject>>(new Map());
   const dungeons3DMapRef = useRef<Map<string, Dungeon3DObject>>(new Map());
+  const dinos3DMapRef = useRef<Map<string, Dinosaur3DModel>>(new Map());
+  const companion3DRef = useRef<Dinosaur3DModel | null>(null);
+  const companionAuraRef = useRef<THREE.Mesh | null>(null);
   const particlesRef = useRef<THREE.Points | null>(null);
   const map3DMeshRef = useRef<Map3DMeshGroup | null>(null);
+
 
   // Map Feature Set State
   const [featureSet, setFeatureSet] = useState<MapFeatureSet | null>(null);
@@ -400,7 +411,23 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         obj.animate(time);
       });
 
+      // Animate 3D Dinosaurs (Locomotion, Tail Wag, Roar, Wing Flap)
+      dinos3DMapRef.current.forEach((dino3D) => {
+        dino3D.animate(time, 0.016, currentBiome);
+      });
+
+      // Animate Active Companion (Locomotion, Harvest Stance, Hologram Aura)
+      if (companion3DRef.current) {
+        companion3DRef.current.animate(time, 0.016, currentBiome);
+        if (companionAuraRef.current) {
+          const pulse = 1.0 + Math.sin(time * 3.5) * 0.12;
+          companionAuraRef.current.scale.set(pulse, pulse, pulse);
+          (companionAuraRef.current.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(time * 3.0) * 0.2;
+        }
+      }
+
       // Animate particles
+
       if (particlesRef.current) {
         const pos = particlesRef.current.geometry.attributes.position.array as Float32Array;
         for (let i = 1; i < pos.length; i += 3) {
@@ -457,17 +484,20 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         lng
       );
 
-      // Only re-fetch and rebuild if player moved > 250m or force reload
-      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 250) {
+      // Smooth streaming: rebuild if moved > 80m or initial/force reload
+      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 80) {
         return;
       }
 
-      setIsLoadingMap(true);
+      // Only show full loading overlay on initial mount when scene has no terrain yet
+      if (!map3DMeshRef.current) {
+        setIsLoadingMap(true);
+      }
       lastMapFetchCoordRef.current = { lat, lng };
 
       try {
         // Fetch real OSM vector features (roads, buildings, parks, water)
-        const features = await fetchMapFeatures(lat, lng, 380, currentBiome);
+        const features = await fetchMapFeatures(lat, lng, 480, currentBiome);
         setFeatureSet(features);
 
         // ALWAYS center coordinate projection around the exact features anchor coordinates (features.centerLat, features.centerLng)
@@ -478,19 +508,21 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
         // Build stylized 3D Meshes for Terrain, Extruded Buildings, Roads, Water & Foliage
         if (sceneRef.current) {
-          if (map3DMeshRef.current) {
-            sceneRef.current.remove(map3DMeshRef.current.group);
-            map3DMeshRef.current.dispose();
-          }
+          const oldMesh = map3DMeshRef.current;
 
           const map3DGroup = build3DMapTerrain(features, anchorLat, anchorLng, currentBiome);
           sceneRef.current.add(map3DGroup.group);
           map3DMeshRef.current = map3DGroup;
 
-          // Calculate exact physical width of the 3D ground plane in meters to ensure perfect 1-to-1 texture alignment
-          const planePhysicalSpan = Math.max(features.radiusMeters * 3.4, 750);
+          if (oldMesh) {
+            sceneRef.current.remove(oldMesh.group);
+            oldMesh.dispose();
+          }
 
-          // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping centered at the exact same anchor coordinates!
+          // Calculate exact physical width of the 3D ground plane in meters (2400m span)
+          const planePhysicalSpan = Math.max(features.radiusMeters * 5.0, 2400);
+
+          // Asynchronously render procedural RPG ground texture with exact meter-alignment mapping centered at anchor coordinates
           generateRealMapTileCanvas(anchorLat, anchorLng, planePhysicalSpan, currentBiome, features).then((tileCanvas) => {
             if (map3DMeshRef.current) {
               map3DMeshRef.current.updateGroundTexture(tileCanvas);
@@ -632,7 +664,145 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
       dungObj.group.position.set(posX, getTerrainElevationAt(posX, posZ, currentBiome), posZ);
     });
-  }, [nodes, dungeons, user?.location.lat, user?.location.lng, currentBiome]);
+
+    // Synchronize 3D Dinosaurs at real-time GPS coordinates
+    const currentDinoMap = dinos3DMapRef.current;
+    const activeDinoIds = new Set(dinos.map((d) => d.id));
+
+    // Remove despawned / dead dinos
+    currentDinoMap.forEach((obj, id) => {
+      if (!activeDinoIds.has(id)) {
+        scene.remove(obj.group);
+        obj.dispose();
+        currentDinoMap.delete(id);
+      }
+    });
+
+    // Add or update live dinosaurs
+    dinos.forEach((dino) => {
+      const dLngMeters = (dino.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
+      const dLatMeters = (dino.lat - anchorLat) * 111000;
+
+      const posX = dLngMeters * METER_SCALE;
+      const posZ = -dLatMeters * METER_SCALE;
+      const elev = getTerrainElevationAt(posX, posZ, currentBiome) + (dino.altitude || 0);
+
+      let dino3D = currentDinoMap.get(dino.id);
+      if (!dino3D) {
+        dino3D = build3DDinosaur(dino);
+        dino3D.group.position.set(posX, elev + dino3D.kinematics.groundOffset, posZ);
+        dino3D.targetPos.set(posX, elev + dino3D.kinematics.groundOffset, posZ);
+        dino3D.targetRotY = Math.atan2(Math.cos(dino.heading), -Math.sin(dino.heading));
+        dino3D.group.rotation.y = dino3D.targetRotY;
+        scene.add(dino3D.group);
+        currentDinoMap.set(dino.id, dino3D);
+      } else {
+        dino3D.targetPos.set(posX, elev + dino3D.kinematics.groundOffset, posZ);
+        dino3D.dino.currentSpeed = dino.currentSpeed;
+        dino3D.dino.state = dino.state;
+        dino3D.dino.hp = dino.hp;
+        dino3D.dino.maxHp = dino.maxHp;
+        dino3D.dino.torpor = dino.torpor;
+        dino3D.dino.maxTorpor = dino.maxTorpor;
+        dino3D.dino.isUnconscious = dino.isUnconscious;
+        dino3D.dino.isDead = dino.isDead;
+        dino3D.dino.isTamed = dino.isTamed;
+        dino3D.dino.tameProgress = dino.tameProgress;
+      }
+
+      dino3D.updateStats(dino);
+    });
+
+    // Synchronize Active Tamed Companion (Party Follower / Harvester)
+    if (activeCompanion && activeCompanion.isSummoned) {
+      const cLngMeters = (activeCompanion.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad);
+      const cLatMeters = (activeCompanion.lat - anchorLat) * 111000;
+      const cPosX = cLngMeters * METER_SCALE;
+      const cPosZ = -cLatMeters * METER_SCALE;
+      const cElev = getTerrainElevationAt(cPosX, cPosZ, currentBiome);
+
+      const companionLiveDino: LiveDinosaur = {
+        id: `companion_${activeCompanion.id}`,
+        speciesId: activeCompanion.speciesId,
+        name: activeCompanion.customName,
+        level: activeCompanion.level,
+        gender: 'male',
+        lat: activeCompanion.lat,
+        lng: activeCompanion.lng,
+        heading: activeCompanion.heading,
+        targetLat: activeCompanion.lat,
+        targetLng: activeCompanion.lng,
+        state: activeCompanion.command === 'stay' ? 'resting' : activeCompanion.command === 'harvest' ? 'grazing' : 'migrating',
+        stateTimer: 0,
+        hp: activeCompanion.hp,
+        maxHp: activeCompanion.maxHp,
+        stamina: 100,
+        maxStamina: 100,
+        torpor: 0,
+        maxTorpor: 100,
+        isUnconscious: false,
+        isDead: false,
+        isTamed: true,
+        tameProgress: 100,
+        customName: `👑 ${activeCompanion.customName} [${activeCompanion.currentWeight}/${activeCompanion.maxWeight}kg]`,
+        currentSpeed: activeCompanion.currentSpeed,
+        altitude: 0,
+        scale: 1.05,
+        lastRoarTime: 0,
+        lastAttackTime: 0,
+        spawnTime: Date.now(),
+        primaryColor: activeCompanion.colorOverride || '#10b981',
+        secondaryColor: '#064e3b',
+        accentColor: '#38bdf8',
+        currentBiome,
+      };
+
+
+
+      if (!companion3DRef.current) {
+        const comp3D = build3DDinosaur(companionLiveDino);
+        comp3D.group.name = `companion_${activeCompanion.id}`;
+        comp3D.group.position.set(cPosX, cElev + comp3D.kinematics.groundOffset, cPosZ);
+        comp3D.targetPos.set(cPosX, cElev + comp3D.kinematics.groundOffset, cPosZ);
+        comp3D.targetRotY = Math.atan2(Math.cos(activeCompanion.heading), -Math.sin(activeCompanion.heading));
+        comp3D.group.rotation.y = comp3D.targetRotY;
+
+        // Create Golden-Teal Holographic Aura Ring beneath feet
+        const ringGeo = new THREE.RingGeometry(0.8, 1.15, 32);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color('#38bdf8'),
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.75,
+        });
+        const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+        ringMesh.position.y = 0.05;
+        comp3D.group.add(ringMesh);
+        companionAuraRef.current = ringMesh;
+
+        scene.add(comp3D.group);
+        companion3DRef.current = comp3D;
+      } else {
+        const comp3D = companion3DRef.current;
+        comp3D.targetPos.set(cPosX, cElev + comp3D.kinematics.groundOffset, cPosZ);
+        comp3D.targetRotY = Math.atan2(Math.cos(activeCompanion.heading), -Math.sin(activeCompanion.heading));
+        comp3D.dino.currentSpeed = activeCompanion.currentSpeed;
+        comp3D.dino.hp = activeCompanion.hp;
+        comp3D.dino.maxHp = activeCompanion.maxHp;
+        comp3D.dino.customName = `👑 ${activeCompanion.customName} [${activeCompanion.currentWeight}/${activeCompanion.maxWeight}kg]`;
+        comp3D.updateStats(companionLiveDino);
+      }
+    } else {
+      if (companion3DRef.current) {
+        scene.remove(companion3DRef.current.group);
+        companion3DRef.current.dispose();
+        companion3DRef.current = null;
+        companionAuraRef.current = null;
+      }
+    }
+  }, [nodes, dungeons, dinos, activeCompanion, user?.location.lat, user?.location.lng, currentBiome, featureSet]);
+
 
   // Click Raycasting without triggering during camera orbit/pan
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -701,6 +871,35 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         const targetDung = dungeons.find((d) => d.id === dungId);
         if (targetDung) {
           selectDungeon(targetDung);
+          return;
+        }
+      }
+    }
+
+    // Check hit on Active Companion
+    if (companion3DRef.current) {
+      const compIntersects = raycaster.intersectObjects([companion3DRef.current.group], true);
+      if (compIntersects.length > 0) {
+        setIsCompanionModalOpen(true);
+        return;
+      }
+    }
+
+    // Check hit on Dinosaurs
+    const dinoGroups = (Array.from(dinos3DMapRef.current.values()) as Dinosaur3DModel[]).map((d) => d.group);
+
+    const dinoIntersects = raycaster.intersectObjects(dinoGroups, true);
+    if (dinoIntersects.length > 0) {
+      let topGroup: THREE.Object3D | null = dinoIntersects[0].object;
+      while (topGroup && !topGroup.name.startsWith('dino_') && topGroup.parent) {
+        topGroup = topGroup.parent;
+      }
+      if (topGroup && topGroup.name.startsWith('dino_')) {
+        const dinoId = topGroup.name.replace('dino_', '');
+        const targetDino = dinos.find((d) => d.id === dinoId);
+        if (targetDino) {
+          selectDino(targetDino);
+          return;
         }
       }
     }
@@ -779,6 +978,15 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           title="Centralizar Câmera no Jogador"
         >
           <Crosshair className="w-5 h-5" />
+        </button>
+
+        {/* Dossiê de Dinossauros da Ilha (ARK) */}
+        <button
+          onClick={() => openDossier()}
+          className="w-9 h-9 rounded-full bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-black shadow-xl transition active:scale-90 cursor-pointer flex items-center justify-center border border-emerald-400/50"
+          title="Abrir Dossiê de Espécies (ARK Island)"
+        >
+          <span className="text-sm">🦖</span>
         </button>
 
         {/* Reset North Compass */}
