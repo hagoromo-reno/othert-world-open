@@ -271,3 +271,20 @@ export interface GameChatMessage {
   sender?: string;
   category: 'game' | 'combat' | 'taming' | 'level_up' | 'loot' | 'companion' | 'player';
 }
+
+export type ConstructionMaterial = 'wood' | 'stone';
+export type ConstructionPieceType = 'foundation' | 'pillar' | 'block' | 'beam';
+
+export interface ConstructionBlock {
+  id: string;
+  ownerId: string;
+  lat: number;
+  lng: number;
+  gridX: number;
+  gridZ: number;
+  level: number;
+  material: ConstructionMaterial;
+  pieceType?: ConstructionPieceType;
+  rotation?: 0 | 90;
+  placedAt: number;
+}

@@ -88,7 +88,9 @@ export function pseudoRandom(seed: number): number {
 // Biome Voronoi / Perlin-like spatial resolution
 export function getBiomeAtLocation(lat: number, lng: number): BiomeType {
   // Scale coordinates to create distinct large regional biomes (~2km to 5km regions)
-  const scale = 300;
+  // Broad regions: keeping this low prevents a short walk from abruptly recoloring
+  // the entire world as if day had turned into night.
+  const scale = 45;
   const n1 = Math.sin(lat * scale * 0.7 + lng * scale * 0.3);
   const n2 = Math.cos(lat * scale * 0.4 - lng * scale * 0.8);
   const combined = (n1 + n2 + 2) / 4; // 0 to 1

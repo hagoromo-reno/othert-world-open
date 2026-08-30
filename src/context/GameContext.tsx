@@ -13,7 +13,11 @@ import {
   SkillType,
   UserProfile,
   CharacterAppearance,
+  ConstructionBlock,
+  ConstructionMaterial,
+  ConstructionPieceType,
 } from '../types/game';
+import { MapFeatureSet } from '../types/map3d';
 import {
   calculateCombatLevel,
   calculateTotalLevel,
@@ -52,11 +56,34 @@ import {
   calculateCompanionInventoryWeight,
   getItemUnitWeight,
 } from '../utils/companionService';
+import {
+  isConstructionOnRoad,
+  isInsideClosedConstruction,
+  isPositionBlockedByConstruction,
+  snapConstructionPosition,
+  hasConstructionSupport,
+  CONSTRUCTION_BLOCK_SIZE_METERS,
+  pruneUnsupportedConstruction,
+  hasRequiredHeightReinforcement,
+  CONSTRUCTION_MAX_HEIGHT_BLOCKS,
+} from '../utils/constructionSystem';
 
 interface LevelUpNotification {
   skill: SkillType;
   newLevel: number;
   unlockedFeatures: string[];
+}
+
+interface ConstructionPlacementPreview {
+  lat: number;
+  lng: number;
+  gridX: number;
+  gridZ: number;
+  level: number;
+  valid: boolean;
+  reason?: string;
+  pieceType: ConstructionPieceType;
+  rotation: 0 | 90;
 }
 
 interface GameContextType {
@@ -84,6 +111,16 @@ interface GameContextType {
   notificationMsg: string | null;
   viewMode: '3d' | 'map';
   isCustomizerOpen: boolean;
+
+  // Minecraft-style construction
+  constructionBlocks: ConstructionBlock[];
+  worldFeatures: MapFeatureSet | null;
+  syncWorldFeatures: (features: MapFeatureSet) => void;
+  previewConstructionBlock: (lat: number, lng: number, level?: number, pieceType?: ConstructionPieceType, rotation?: 0 | 90) => ConstructionPlacementPreview;
+  placeConstructionBlock: (lat: number, lng: number, level?: number, material?: ConstructionMaterial, pieceType?: ConstructionPieceType, rotation?: 0 | 90) => boolean;
+  removeConstructionBlock: (blockId: string) => void;
+  clearOwnConstruction: () => void;
+  isPlayerSheltered: boolean;
 
   // Stealth & Respawn Invisibility State
   isStealthActive: boolean;
@@ -176,6 +213,8 @@ interface GameContextType {
 
 const STORAGE_KEY = 'aethelgard_player_save_v1';
 const MARKET_STORAGE_KEY = 'aethelgard_market_save_v1';
+const CONSTRUCTION_STORAGE_KEY = 'aethelgard_construction_save_v1';
+const CONSTRUCTION_GRID_VERSION_KEY = 'aethelgard_construction_grid_v2';
 
 const DEFAULT_INITIAL_SKILLS: Record<SkillType, { xp: number; level: number }> = {
   woodcutting: { xp: 0, level: 1 },
@@ -222,6 +261,26 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [nodes, setNodes] = useState<ResourceNode[]>([]);
   const [dungeons, setDungeons] = useState<Dungeon[]>([]);
   const [currentBiome, setCurrentBiome] = useState<BiomeType>('primeval_forest');
+  const [worldFeatures, setWorldFeatures] = useState<MapFeatureSet | null>(null);
+  const [constructionBlocks, setConstructionBlocks] = useState<ConstructionBlock[]>(() => {
+    try {
+      const saved = localStorage.getItem(CONSTRUCTION_STORAGE_KEY);
+      const parsed: ConstructionBlock[] = saved ? JSON.parse(saved) : [];
+      if (parsed.length > 0 && !localStorage.getItem(CONSTRUCTION_GRID_VERSION_KEY)) {
+        const origin = parsed[0];
+        const metersPerLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
+        localStorage.setItem(CONSTRUCTION_GRID_VERSION_KEY, '2');
+        return parsed.map((block) => ({
+          ...block,
+          lat: origin.lat + ((block.gridZ - origin.gridZ) * CONSTRUCTION_BLOCK_SIZE_METERS) / 111000,
+          lng: origin.lng + ((block.gridX - origin.gridX) * CONSTRUCTION_BLOCK_SIZE_METERS) / metersPerLng,
+        }));
+      }
+      return parsed;
+    } catch {
+      return [];
+    }
+  });
   
   // UI & Selection state
   const [selectedNode, setSelectedNode] = useState<ResourceNode | null>(null);
@@ -580,6 +639,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem(MARKET_STORAGE_KEY, JSON.stringify(marketListings));
   }, [marketListings]);
 
+  useEffect(() => {
+    localStorage.setItem(CONSTRUCTION_STORAGE_KEY, JSON.stringify(constructionBlocks));
+  }, [constructionBlocks]);
+
   // Keep track of the last coordinates where world nodes were generated
   const lastWorldGenCoordRef = useRef<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
 
@@ -619,7 +682,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     fetchMapFeatures(lat, lng, 480, calculatedBiome)
       .then((features) => {
         if (isCancelled) return;
-        console.log(`[World Generation] Map features resolved: ${features.roads.length} roads, ${features.terrains.length} terrains, ${features.buildings.length} structures`);
+        setWorldFeatures(features);
+        console.log(`[World Generation] Map features resolved: ${features.roads.length} roads, ${features.terrains.length} terrains, ${features.buildings?.length || 0} structures`);
         const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 500, features);
         setNodes(newNodes);
         setDungeons(newDungeons);
@@ -665,7 +729,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           user.location.lng,
           user.hp,
           isPlayerInvisible,
-          stealthMultiplier
+          stealthMultiplier,
+          worldFeatures,
+          constructionBlocks
         );
 
         if (playerAttackedDamage > 0 && !isPlayerInvisible) {
@@ -701,6 +767,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isStealthActive,
     herds,
     selectedDino?.id,
+    worldFeatures,
+    constructionBlocks,
     showToast,
   ]);
 
@@ -923,13 +991,135 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsJoystickEnabled((prev) => !prev);
   }, []);
 
+  const isPlayerSheltered = Boolean(
+    user && isInsideClosedConstruction(user.location.lat, user.location.lng, constructionBlocks)
+  );
+
+  const syncWorldFeatures = useCallback((features: MapFeatureSet) => {
+    setWorldFeatures(features);
+  }, []);
+
+  const previewConstructionBlock = useCallback((
+    lat: number,
+    lng: number,
+    level: number = 0,
+    pieceType: ConstructionPieceType = 'foundation',
+    rotation: 0 | 90 = 0
+  ): ConstructionPlacementPreview => {
+    const snapped = snapConstructionPosition(lat, lng, level, constructionBlocks);
+    const base = { ...snapped, pieceType, rotation };
+    if (!user) return { ...base, valid: false, reason: 'Entre no jogo para construir.' };
+    if (getDistanceMeters(user.location.lat, user.location.lng, snapped.lat, snapped.lng) > 60) {
+      return { ...base, valid: false, reason: 'Fora do alcance de construção (máximo: 60m).' };
+    }
+    if (worldFeatures && isConstructionOnRoad(snapped, worldFeatures)) {
+      return { ...base, valid: false, reason: 'Não é permitido construir sobre estradas ou trilhas.' };
+    }
+    const occupiesMovementSpace = pieceType !== 'foundation' && snapped.level <= 1;
+    if (occupiesMovementSpace && getDistanceMeters(user.location.lat, user.location.lng, snapped.lat, snapped.lng) < 1.5) {
+      return { ...base, valid: false, reason: 'Afaste-se: a peça ocuparia o personagem.' };
+    }
+    if (occupiesMovementSpace && dinos.some((dino) =>
+      !dino.isDead && getDistanceMeters(dino.lat, dino.lng, snapped.lat, snapped.lng) < 1.8
+    )) {
+      return { ...base, valid: false, reason: 'Há um dinossauro ocupando esse espaço.' };
+    }
+    if (constructionBlocks.some((block) =>
+      block.gridX === snapped.gridX && block.gridZ === snapped.gridZ && block.level === snapped.level
+    )) {
+      return { ...base, valid: false, reason: 'Já existe uma peça nessa posição.' };
+    }
+    if (pieceType === 'foundation' && constructionBlocks.some((block) =>
+      block.gridX === snapped.gridX && block.gridZ === snapped.gridZ
+    )) {
+      return { ...base, valid: false, reason: 'Fundações devem avançar lateralmente, sem empilhamento direto.' };
+    }
+    if (pieceType !== 'foundation') {
+      const columnFoundation = constructionBlocks
+        .filter((block) =>
+          block.pieceType === 'foundation' &&
+          Math.abs(block.gridX - snapped.gridX) + Math.abs(block.gridZ - snapped.gridZ) <= 4 &&
+          block.level < snapped.level
+        )
+        .sort((a, b) => b.level - a.level)[0];
+      const relativeHeight = snapped.level - (columnFoundation?.level || 0);
+      if (relativeHeight > CONSTRUCTION_MAX_HEIGHT_BLOCKS) {
+        return { ...base, valid: false, reason: 'Altura máxima atingida: 32 blocos acima da fundação.' };
+      }
+    }
+    if (!hasConstructionSupport(snapped, pieceType, constructionBlocks)) {
+      return {
+        ...base,
+        valid: false,
+        reason: snapped.level === 0
+          ? 'Use uma fundação ou haste de fundação no solo.'
+          : 'Sem suporte: o vão máximo horizontal é de 4 peças.',
+      };
+    }
+    if (pieceType !== 'foundation' && !hasRequiredHeightReinforcement(snapped, constructionBlocks)) {
+      return {
+        ...base,
+        valid: false,
+        reason: 'Reforce a camada anterior de 8 blocos com uma viga ou plataforma lateral.',
+      };
+    }
+    return { ...base, valid: true };
+  }, [user, constructionBlocks, worldFeatures, dinos]);
+
+  const placeConstructionBlock = useCallback((
+    lat: number,
+    lng: number,
+    level: number = 0,
+    material: ConstructionMaterial = 'wood',
+    pieceType: ConstructionPieceType = 'foundation',
+    rotation: 0 | 90 = 0
+  ): boolean => {
+    if (!user) return false;
+    const snapped = previewConstructionBlock(lat, lng, level, pieceType, rotation);
+    if (!snapped.valid) {
+      showToast(snapped.reason || 'Não é possível construir nessa posição.');
+      return false;
+    }
+
+    const block: ConstructionBlock = {
+      id: `build_${user.uid}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      ownerId: user.uid,
+      lat: snapped.lat,
+      lng: snapped.lng,
+      gridX: snapped.gridX,
+      gridZ: snapped.gridZ,
+      level: snapped.level,
+      material,
+      pieceType,
+      rotation,
+      placedAt: Date.now(),
+    };
+    setConstructionBlocks((previous) => [...previous, block]);
+    return true;
+  }, [user, previewConstructionBlock, showToast]);
+
+  const removeConstructionBlock = useCallback((blockId: string) => {
+    setConstructionBlocks((previous) =>
+      pruneUnsupportedConstruction(previous.filter((block) => block.id !== blockId))
+    );
+  }, []);
+
+  const clearOwnConstruction = useCallback(() => {
+    if (!user) return;
+    setConstructionBlocks((previous) => previous.filter((block) => block.ownerId !== user.uid));
+    showToast('Sua construção foi removida.');
+  }, [user, showToast]);
+
   // Move player via virtual joystick
   const movePlayerByDelta = useCallback((deltaLat: number, deltaLng: number) => {
-    setHasMovedVirtually(true);
     setUser((prev) => {
       if (!prev) return null;
       const newLat = prev.location.lat + deltaLat;
       const newLng = prev.location.lng + deltaLng;
+      if (isPositionBlockedByConstruction(newLat, newLng, constructionBlocks)) {
+        return prev;
+      }
+      setHasMovedVirtually(true);
       const dist = getDistanceMeters(prev.location.lat, prev.location.lng, newLat, newLng);
 
       return {
@@ -945,7 +1135,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
       };
     });
-  }, []);
+  }, [constructionBlocks]);
 
   // Return character to real physical GPS coordinate position
   const returnToGps = useCallback(() => {
@@ -1249,6 +1439,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           newSpeed = 0;
         }
 
+        if (isPositionBlockedByConstruction(newLat, newLng, constructionBlocks, 0.9)) {
+          newLat = prevComp.lat;
+          newLng = prevComp.lng;
+          newSpeed = 0;
+        }
+
         return {
           ...prevComp,
           lat: newLat,
@@ -1267,7 +1463,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, 800);
 
     return () => clearInterval(compInterval);
-  }, [user, activeCompanion?.isSummoned, nodes, showToast, awardXp]);
+  }, [user, activeCompanion?.isSummoned, nodes, constructionBlocks, showToast, awardXp]);
 
 
   // Add Item to Inventory
@@ -2609,6 +2805,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notificationMsg,
         viewMode,
         isCustomizerOpen,
+        constructionBlocks,
+        worldFeatures,
+        syncWorldFeatures,
+        previewConstructionBlock,
+        placeConstructionBlock,
+        removeConstructionBlock,
+        clearOwnConstruction,
+        isPlayerSheltered,
         isStealthActive,
         respawnInvisibilityRemaining,
         isRespawnModalOpen,

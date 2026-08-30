@@ -1,6 +1,13 @@
 import { ALL_DINO_SPECIES_LIST, ARK_ISLAND_DINOSAURS } from '../data/arkDinosaurDatabase';
 import { BiomeType } from '../types/game';
 import { DinoAIState, DinoHerd, DinoSpeciesConfig, LiveDinosaur } from '../types/dinosaur';
+import { ConstructionBlock } from '../types/game';
+import { MapFeatureSet } from '../types/map3d';
+import {
+  isInsideClosedConstruction,
+  isPathBlockedByConstruction,
+  isPositionBlockedByConstruction,
+} from './constructionSystem';
 import { getBiomeAtLocation, getDistanceMeters } from './gameMath';
 
 // Approximate meters per degree latitude/longitude
@@ -375,12 +382,14 @@ export function stepDinosaurSimulation(
   playerHp: number,
   isPlayerInvisible: boolean = false,
   stealthMultiplier: number = 1.0,
-  features?: any
+  features?: MapFeatureSet | null,
+  constructionBlocks: ConstructionBlock[] = []
 ): { updatedDinos: LiveDinosaur[]; playerAttackedDamage: number; combatMessages: string[] } {
   let playerAttackedDamage = 0;
   const combatMessages: string[] = [];
 
   const safeInputDinos = Array.isArray(dinos) ? dinos : [];
+  const playerIsSheltered = isInsideClosedConstruction(playerLat, playerLng, constructionBlocks);
 
   // Create mutable working copy for inter-dinosaur combat calculations
   const workingDinos: LiveDinosaur[] = safeInputDinos.map((d) => ({ ...d }));
@@ -480,7 +489,14 @@ export function stepDinosaurSimulation(
       let targetEntityId = dino.targetEntityId;
 
       // Effective aggro on player adjusted by invisibility and stealth skill
-      const canDetectPlayer = !isPlayerInvisible && playerHp > 0;
+      const canDetectPlayer = !isPlayerInvisible && !playerIsSheltered && playerHp > 0;
+      const canPhysicallyReachPlayer = canDetectPlayer && !isPathBlockedByConstruction(
+        dino.lat,
+        dino.lng,
+        playerLat,
+        playerLng,
+        constructionBlocks
+      );
       const effectiveAggroRadius = config.aggroRadius * (isPlayerInvisible ? 0 : Math.max(0.05, stealthMultiplier));
 
       // -------------------------------------------------------------
@@ -516,7 +532,7 @@ export function stepDinosaurSimulation(
           targetLng = playerLng;
           heading = Math.atan2(playerLat - dino.lat, playerLng - dino.lng);
 
-          if (distToPlayer < 4.0 && Date.now() - dino.lastAttackTime > 2500) {
+          if (canPhysicallyReachPlayer && distToPlayer < 4.0 && Date.now() - dino.lastAttackTime > 2500) {
             const dmg = Math.round(config.baseAttack * (0.8 + Math.random() * 0.4));
             playerAttackedDamage += dmg;
             combatMessages.push(`⚠️ ${config.name} defendeu seu território e desferiu ${dmg} de dano!`);
@@ -611,7 +627,7 @@ export function stepDinosaurSimulation(
           targetEntityId = targetPrey.id;
 
           // Attack Player
-          if (targetPrey.isPlayer && distToPlayer < 4.5 && Date.now() - dino.lastAttackTime > 2200) {
+          if (targetPrey.isPlayer && canPhysicallyReachPlayer && distToPlayer < 4.5 && Date.now() - dino.lastAttackTime > 2200) {
             const dmg = Math.round(config.baseAttack * (0.85 + Math.random() * 0.3));
             playerAttackedDamage += dmg;
             combatMessages.push(`⚔️ ${config.name} atacou você ferozmente causando ${dmg} de dano!`);
@@ -684,17 +700,25 @@ export function stepDinosaurSimulation(
       // Step Lat/Lng along heading
       const moveDist = speed * deltaSec;
       const moveDelta = metersToGeoDelta(Math.cos(heading) * moveDist, Math.sin(heading) * moveDist, dino.lat);
+      const proposedLat = dino.lat + moveDelta.dLat;
+      const proposedLng = dino.lng + moveDelta.dLng;
+      const constructionCollision = isPositionBlockedByConstruction(
+        proposedLat,
+        proposedLng,
+        constructionBlocks,
+        Math.max(0.65, (dino.scale || 1) * 0.8)
+      );
 
       return {
         ...dino,
-        lat: dino.lat + moveDelta.dLat,
-        lng: dino.lng + moveDelta.dLng,
-        targetLat,
-        targetLng,
+        lat: constructionCollision ? dino.lat : proposedLat,
+        lng: constructionCollision ? dino.lng : proposedLng,
+        targetLat: constructionCollision ? dino.lat : targetLat,
+        targetLng: constructionCollision ? dino.lng : targetLng,
         targetEntityId,
-        heading,
-        currentSpeed: speed,
-        state: nextState,
+        heading: constructionCollision ? heading + Math.PI * (0.6 + Math.random() * 0.8) : heading,
+        currentSpeed: constructionCollision ? 0 : speed,
+        state: constructionCollision ? ('patrolling' as DinoAIState) : nextState,
         stateTimer: dino.stateTimer + deltaSec,
       };
     });

@@ -17,6 +17,9 @@ import {
   Map as MapIcon,
   Maximize2,
   LocateFixed,
+  Cuboid,
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import { useGame } from '../../context/GameContext';
 import { build3DCharacter, Character3DModel } from '../../utils/threeCharacterBuilder';
@@ -25,7 +28,7 @@ import { build3DDinosaur, Dinosaur3DModel } from '../../utils/threeDinosaurBuild
 import { DEFAULT_CHARACTER_APPEARANCE } from '../../data/characterPresets';
 import { BIOMES_INFO } from '../../data/gameData';
 import { calculateCombatLevel, getDistanceMeters } from '../../utils/gameMath';
-import { BiomeType, ResourceNode } from '../../types/game';
+import { BiomeType, ConstructionPieceType, ResourceNode } from '../../types/game';
 import { LiveDinosaur } from '../../types/dinosaur';
 import { build3DMapTerrain, getTerrainElevationAt, METER_SCALE } from '../../utils/threeMapMeshGenerator';
 import {
@@ -34,10 +37,28 @@ import {
   generateRealMapTileCanvas,
 } from '../../utils/osmMapService';
 import { Map3DMeshGroup, MapFeatureSet } from '../../types/map3d';
+import {
+  CONSTRUCTION_BLOCK_SIZE_METERS,
+  CONSTRUCTION_MAX_HEIGHT_BLOCKS,
+  resolveFoundationTerrainLevel,
+} from '../../utils/constructionSystem';
+import { getDayNightState } from '../../utils/dayNightCycle';
 
 interface ThreeWorldSceneProps {
   onOpenCustomizer: () => void;
   onSwitchToMap: () => void;
+}
+
+function getConstructionPieceDimensions(pieceType: ConstructionPieceType, rotation: 0 | 90 = 0) {
+  const size = CONSTRUCTION_BLOCK_SIZE_METERS * METER_SCALE;
+  if (pieceType === 'foundation') return { x: size * 0.98, y: size * 0.32, z: size * 0.98 };
+  if (pieceType === 'pillar') return { x: size * 0.3, y: size * 0.98, z: size * 0.3 };
+  if (pieceType === 'beam') {
+    return rotation === 90
+      ? { x: size * 0.28, y: size * 0.28, z: size * 0.98 }
+      : { x: size * 0.98, y: size * 0.28, z: size * 0.28 };
+  }
+  return { x: size * 0.96, y: size * 0.96, z: size * 0.96 };
 }
 
 export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
@@ -63,6 +84,14 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     respawnInvisibilityRemaining,
     returnToGps,
     hasMovedVirtually,
+    constructionBlocks,
+    syncWorldFeatures,
+    previewConstructionBlock,
+    placeConstructionBlock,
+    removeConstructionBlock,
+    clearOwnConstruction,
+    isPlayerSheltered,
+    showToast,
   } = useGame();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -78,6 +107,10 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const companionAuraRef = useRef<THREE.Mesh | null>(null);
   const particlesRef = useRef<THREE.Points | null>(null);
   const map3DMeshRef = useRef<Map3DMeshGroup | null>(null);
+  const constructionMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const constructionPreviewMeshRef = useRef<THREE.Mesh | null>(null);
+  const hemisphereLightRef = useRef<THREE.HemisphereLight | null>(null);
+  const directionalLightRef = useRef<THREE.DirectionalLight | null>(null);
 
 
   // Map Feature Set State
@@ -95,6 +128,13 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   // Camera altitude state for HUD
   const [currentCameraDist, setCurrentCameraDist] = useState<number>(24);
   const [selectedNode, setSelectedNode] = useState<ResourceNode | null>(null);
+  const [isBuildMode, setIsBuildMode] = useState(false);
+  const [buildLevel, setBuildLevel] = useState(0);
+  const [buildMaterial, setBuildMaterial] = useState<'wood' | 'stone'>('wood');
+  const [buildPieceType, setBuildPieceType] = useState<ConstructionPieceType>('foundation');
+  const [buildRotation, setBuildRotation] = useState<0 | 90>(0);
+  const [constructionPreview, setConstructionPreview] = useState<ReturnType<typeof previewConstructionBlock> | null>(null);
+  const [dayNightState, setDayNightState] = useState(() => getDayNightState(user?.location.lng || -46.6576));
 
   // Target centering animation state
   const isCenteringRef = useRef<boolean>(false);
@@ -130,6 +170,129 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   }, [user?.skills]);
 
   const biomeInfo = BIOMES_INFO[currentBiome] || BIOMES_INFO.primeval_forest;
+
+  const getConstructionScenePosition = useCallback((piece: {
+    lat: number;
+    lng: number;
+    gridX: number;
+    gridZ: number;
+    level: number;
+    pieceType?: ConstructionPieceType;
+    rotation?: 0 | 90;
+  }) => {
+    const anchorLat = worldAnchorRef.current.lat || user?.location.lat || piece.lat;
+    const anchorLng = worldAnchorRef.current.lng || user?.location.lng || piece.lng;
+    const x = (piece.lng - anchorLng) * 111320 * Math.cos((anchorLat * Math.PI) / 180) * METER_SCALE;
+    const z = -(piece.lat - anchorLat) * 111000 * METER_SCALE;
+    const type = piece.pieceType || 'block';
+    const dimensions = getConstructionPieceDimensions(type, piece.rotation || 0);
+    const sceneSize = CONSTRUCTION_BLOCK_SIZE_METERS * METER_SCALE;
+
+    const anchors = constructionBlocks.filter((block) =>
+      block.pieceType === 'foundation' || (block.level === 0 && block.pieceType === 'pillar')
+    );
+    const nearestAnchor = anchors
+      .map((block) => ({ block, distance: Math.abs(block.gridX - piece.gridX) + Math.abs(block.gridZ - piece.gridZ) }))
+      .filter(({ distance }) => distance <= 4)
+      .sort((a, b) => a.distance - b.distance || a.block.placedAt - b.block.placedAt)[0]?.block;
+
+    let alignmentY: number | null = null;
+    if (nearestAnchor) {
+      const component = new Set<string>([nearestAnchor.id]);
+      const queue = [nearestAnchor];
+      for (let cursor = 0; cursor < queue.length; cursor += 1) {
+        const current = queue[cursor];
+        anchors.forEach((candidate) => {
+          if (component.has(candidate.id)) return;
+          if (
+            Math.abs(candidate.gridX - current.gridX) + Math.abs(candidate.gridZ - current.gridZ) === 1 &&
+            Math.abs(candidate.level - current.level) <= 1
+          ) {
+            component.add(candidate.id);
+            queue.push(candidate);
+          }
+        });
+      }
+      const foundationRoots = queue.filter((candidate) => candidate.pieceType === 'foundation');
+      const rootCandidates = foundationRoots.length > 0 ? foundationRoots : queue;
+      const root = rootCandidates.reduce((oldest, candidate) => candidate.placedAt < oldest.placedAt ? candidate : oldest);
+      const rootX = (root.lng - anchorLng) * 111320 * Math.cos((anchorLat * Math.PI) / 180) * METER_SCALE;
+      const rootZ = -(root.lat - anchorLat) * 111000 * METER_SCALE;
+      alignmentY = getTerrainElevationAt(rootX, rootZ, currentBiome) + sceneSize * 0.08 - root.level * sceneSize;
+    }
+    if (alignmentY === null && (type === 'foundation' || (piece.level === 0 && type === 'pillar'))) {
+      alignmentY = getTerrainElevationAt(x, z, currentBiome) + sceneSize * 0.08 - piece.level * sceneSize;
+    }
+
+    let y: number;
+    if (type === 'foundation' && alignmentY !== null) {
+      y = alignmentY + piece.level * sceneSize - dimensions.y / 2;
+    } else if (type === 'pillar' && piece.level === 0 && alignmentY !== null) {
+      y = alignmentY - dimensions.y / 2;
+    } else if (piece.pieceType && alignmentY !== null) {
+      y = alignmentY + (piece.level - 0.5) * sceneSize;
+    } else {
+      y = getTerrainElevationAt(x, z, currentBiome) + dimensions.y / 2;
+    }
+    return { x, y, z, dimensions };
+  }, [constructionBlocks, currentBiome, user?.location.lat, user?.location.lng]);
+
+  const getTerrainAwareConstructionPreview = useCallback((
+    lat: number,
+    lng: number,
+    level: number,
+    pieceType: ConstructionPieceType,
+    rotation: 0 | 90
+  ) => {
+    const initial = previewConstructionBlock(lat, lng, level, pieceType, rotation);
+    if (pieceType !== 'foundation') return initial;
+
+    const adjacentFoundations = constructionBlocks.filter((block) =>
+      block.pieceType === 'foundation' &&
+      Math.abs(block.gridX - initial.gridX) + Math.abs(block.gridZ - initial.gridZ) === 1
+    );
+    if (adjacentFoundations.length === 0) return initial;
+
+    const component = new Map(adjacentFoundations.map((block) => [block.id, block]));
+    const queue = [...adjacentFoundations];
+    for (let cursor = 0; cursor < queue.length; cursor += 1) {
+      const current = queue[cursor];
+      constructionBlocks.forEach((candidate) => {
+        if (candidate.pieceType !== 'foundation' || component.has(candidate.id)) return;
+        if (
+          Math.abs(candidate.gridX - current.gridX) + Math.abs(candidate.gridZ - current.gridZ) === 1 &&
+          Math.abs(candidate.level - current.level) <= 1
+        ) {
+          component.set(candidate.id, candidate);
+          queue.push(candidate);
+        }
+      });
+    }
+    const root = queue.reduce((oldest, candidate) => candidate.placedAt < oldest.placedAt ? candidate : oldest);
+    const anchorLat = worldAnchorRef.current.lat || user?.location.lat || lat;
+    const anchorLng = worldAnchorRef.current.lng || user?.location.lng || lng;
+    const toSceneXZ = (targetLat: number, targetLng: number) => ({
+      x: (targetLng - anchorLng) * 111320 * Math.cos((anchorLat * Math.PI) / 180) * METER_SCALE,
+      z: -(targetLat - anchorLat) * 111000 * METER_SCALE,
+    });
+    const rootPosition = toSceneXZ(root.lat, root.lng);
+    const candidatePosition = toSceneXZ(initial.lat, initial.lng);
+    const sceneSize = CONSTRUCTION_BLOCK_SIZE_METERS * METER_SCALE;
+    const rootDatum = getTerrainElevationAt(rootPosition.x, rootPosition.z, currentBiome) +
+      sceneSize * 0.08 - root.level * sceneSize;
+    const candidateGround = getTerrainElevationAt(candidatePosition.x, candidatePosition.z, currentBiome) + sceneSize * 0.08;
+    const resolution = resolveFoundationTerrainLevel(
+      candidateGround / METER_SCALE,
+      rootDatum / METER_SCALE,
+      adjacentFoundations.map((foundation) => foundation.level)
+    );
+    if (!resolution.valid) return { ...initial, valid: false, reason: resolution.reason };
+
+    const adjusted = previewConstructionBlock(lat, lng, resolution.level, pieceType, rotation);
+    return resolution.level === level
+      ? adjusted
+      : { ...adjusted, reason: `Degrau automático: fundação ajustada para a camada ${resolution.level}.` };
+  }, [constructionBlocks, currentBiome, previewConstructionBlock, user?.location.lat, user?.location.lng]);
 
   // Zoom Stage Info for HUD
   const zoomStageInfo = useMemo(() => {
@@ -266,6 +429,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     // 5. Lighting
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.95);
     scene.add(hemiLight);
+    hemisphereLightRef.current = hemiLight;
 
     const dirLight = new THREE.DirectionalLight(0xffedd5, 1.4);
     dirLight.position.set(40, 90, 40);
@@ -279,6 +443,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     dirLight.shadow.camera.top = 80;
     dirLight.shadow.camera.bottom = -80;
     scene.add(dirLight);
+    directionalLightRef.current = dirLight;
 
     // 6. Character 3D Instance
     const initialAppearance = user?.appearance || DEFAULT_CHARACTER_APPEARANCE;
@@ -473,6 +638,38 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     };
   }, []);
 
+  // Real-time light cycle based on the approximate local time at the map longitude.
+  useEffect(() => {
+    const updateClock = () => setDayNightState(getDayNightState(user?.location.lng || -46.6576));
+    updateClock();
+    const timer = window.setInterval(updateClock, 30000);
+    return () => window.clearInterval(timer);
+  }, [user?.location.lng]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const hemi = hemisphereLightRef.current;
+    const directional = directionalLightRef.current;
+    if (!scene || !hemi || !directional) return;
+
+    const daylight = dayNightState.daylight;
+    const nightColor = new THREE.Color(0x07111d);
+    const dayColor = new THREE.Color(0x789087);
+    const duskColor = new THREE.Color(0x6b514d);
+    const background = nightColor.clone().lerp(dayColor, daylight);
+    if (dayNightState.phase === 'dusk' || dayNightState.phase === 'dawn') {
+      background.lerp(duskColor, 0.22);
+    }
+    scene.background = background;
+    if (scene.fog instanceof THREE.FogExp2) scene.fog.color.copy(background);
+
+    hemi.intensity = THREE.MathUtils.lerp(0.28, 1.05, daylight);
+    hemi.color.set(dayNightState.phase === 'dusk' ? 0xffc6a3 : daylight < 0.3 ? 0x8aa9d6 : 0xffffff);
+    hemi.groundColor.set(daylight < 0.3 ? 0x111827 : 0x334b3c);
+    directional.intensity = THREE.MathUtils.lerp(0.22, 1.45, daylight);
+    directional.color.set(dayNightState.phase === 'dusk' || dayNightState.phase === 'dawn' ? 0xffb074 : daylight < 0.3 ? 0x9bbcff : 0xffedd5);
+  }, [dayNightState]);
+
   // Update Appearance when user profile changes
   useEffect(() => {
     if (!player3DRef.current) return;
@@ -534,6 +731,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           return;
         }
 
+        syncWorldFeatures(features);
         setFeatureSet(features);
 
         // ALWAYS center coordinate projection around the exact features anchor coordinates (features.centerLat, features.centerLng)
@@ -583,7 +781,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         }
       }
     },
-    [currentBiome]
+    [currentBiome, syncWorldFeatures]
   );
 
   // Initial and coordinate-triggered 3D Map Reconstruction
@@ -635,6 +833,82 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       return () => clearTimeout(timer);
     }
   }, [user?.location.lat, user?.location.lng, featureSet]);
+
+  // Render persistent magnetic construction blocks in the shared world coordinate system.
+  useEffect(() => {
+    if (!sceneRef.current || !user) return;
+    const scene = sceneRef.current;
+    const meshes = constructionMeshesRef.current;
+    const activeIds = new Set(constructionBlocks.map((block) => block.id));
+
+    meshes.forEach((mesh, id) => {
+      if (!activeIds.has(id)) {
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+        meshes.delete(id);
+      }
+    });
+
+    constructionBlocks.forEach((block) => {
+      const transform = getConstructionScenePosition(block);
+      let mesh = meshes.get(block.id);
+      if (!mesh) {
+        const geometry = new THREE.BoxGeometry(transform.dimensions.x, transform.dimensions.y, transform.dimensions.z);
+        const material = new THREE.MeshStandardMaterial({
+          color: block.material === 'stone' ? 0x78716c : 0x8b5a2b,
+          roughness: 0.88,
+          metalness: 0.02,
+        });
+        mesh = new THREE.Mesh(geometry, material);
+        mesh.name = `construction_${block.id}`;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        meshes.set(block.id, mesh);
+      }
+      mesh.position.set(transform.x, transform.y, transform.z);
+    });
+  }, [constructionBlocks, featureSet, getConstructionScenePosition, user]);
+
+  // Semi-transparent placement placeholder: green when valid, red when blocked.
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || !user || !isBuildMode || !constructionPreview) {
+      if (scene && constructionPreviewMeshRef.current) {
+        scene.remove(constructionPreviewMeshRef.current);
+        constructionPreviewMeshRef.current.geometry.dispose();
+        (constructionPreviewMeshRef.current.material as THREE.Material).dispose();
+        constructionPreviewMeshRef.current = null;
+      }
+      return;
+    }
+
+    const transform = getConstructionScenePosition(constructionPreview);
+    const geometryKey = `${constructionPreview.pieceType}:${constructionPreview.rotation}`;
+    let previewMesh = constructionPreviewMeshRef.current;
+    if (!previewMesh) {
+      previewMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(transform.dimensions.x, transform.dimensions.y, transform.dimensions.z),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.48, depthWrite: false })
+      );
+      previewMesh.userData.geometryKey = geometryKey;
+      previewMesh.name = 'construction_preview';
+      previewMesh.renderOrder = 20;
+      scene.add(previewMesh);
+      constructionPreviewMeshRef.current = previewMesh;
+    } else if (previewMesh.userData.geometryKey !== geometryKey) {
+      previewMesh.geometry.dispose();
+      previewMesh.geometry = new THREE.BoxGeometry(transform.dimensions.x, transform.dimensions.y, transform.dimensions.z);
+      previewMesh.userData.geometryKey = geometryKey;
+    }
+
+    previewMesh.position.set(transform.x, transform.y, transform.z);
+    const material = previewMesh.material as THREE.MeshBasicMaterial;
+    material.color.set(constructionPreview.valid ? 0x34d399 : 0xef4444);
+    material.opacity = constructionPreview.valid ? 0.46 : 0.58;
+    material.needsUpdate = true;
+  }, [constructionPreview, isBuildMode, getConstructionScenePosition, user]);
 
   // Sync and Position 3D Resource Nodes & Dungeons fixed to the Map Coordinates
   useEffect(() => {
@@ -850,6 +1124,62 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
 
   // Click Raycasting without triggering during camera orbit/pan
+  const getFacePlacement = (intersection: THREE.Intersection, block: typeof constructionBlocks[number]) => {
+    const normal = intersection.face?.normal.clone().transformDirection(intersection.object.matrixWorld) || new THREE.Vector3(0, 1, 0);
+    if (normal.y > 0.45) {
+      return { lat: block.lat, lng: block.lng, level: block.level + 1, rotation: buildRotation };
+    }
+    const moveOnX = Math.abs(normal.x) >= Math.abs(normal.z);
+    const gridXDelta = moveOnX ? Math.sign(normal.x) : 0;
+    const gridZDelta = moveOnX ? 0 : -Math.sign(normal.z);
+    return {
+      lat: block.lat + (gridZDelta * CONSTRUCTION_BLOCK_SIZE_METERS) / 111000,
+      lng: block.lng + (gridXDelta * CONSTRUCTION_BLOCK_SIZE_METERS) /
+        (111320 * Math.cos((block.lat * Math.PI) / 180)),
+      level: block.level,
+      rotation: (buildPieceType === 'beam' ? (moveOnX ? 0 : 90) : buildRotation) as 0 | 90,
+    };
+  };
+
+  const handleBuildPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!isBuildMode || !containerRef.current || !cameraRef.current || !user) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const mouse = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(mouse, cameraRef.current);
+
+    const constructionHits = raycaster.intersectObjects(Array.from(constructionMeshesRef.current.values()), false);
+    if (constructionHits.length > 0) {
+      const blockId = constructionHits[0].object.name.replace('construction_', '');
+      const block = constructionBlocks.find((candidate) => candidate.id === blockId);
+      if (block) {
+        const placement = getFacePlacement(constructionHits[0], block);
+        setConstructionPreview(getTerrainAwareConstructionPreview(
+          placement.lat,
+          placement.lng,
+          placement.level,
+          buildPieceType,
+          placement.rotation
+        ));
+        return;
+      }
+    }
+
+    const groundPoint = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), groundPoint)) {
+      setConstructionPreview(null);
+      return;
+    }
+    const anchorLat = worldAnchorRef.current.lat || user.location.lat;
+    const anchorLng = worldAnchorRef.current.lng || user.location.lng;
+    const lat = anchorLat - groundPoint.z / METER_SCALE / 111000;
+    const lng = anchorLng + groundPoint.x / METER_SCALE / (111320 * Math.cos((anchorLat * Math.PI) / 180));
+    setConstructionPreview(getTerrainAwareConstructionPreview(lat, lng, buildLevel, buildPieceType, buildRotation));
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     pointerDownPosRef.current = {
       x: event.clientX,
@@ -881,6 +1211,52 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(mouse, cameraRef.current);
+
+    if (isBuildMode) {
+      const constructionHits = raycaster.intersectObjects(Array.from(constructionMeshesRef.current.values()), false);
+      if (constructionHits.length > 0) {
+        const blockId = constructionHits[0].object.name.replace('construction_', '');
+        const block = constructionBlocks.find((candidate) => candidate.id === blockId);
+        if (block) {
+          const placement = getFacePlacement(constructionHits[0], block);
+          const checked = getTerrainAwareConstructionPreview(
+            placement.lat,
+            placement.lng,
+            placement.level,
+            buildPieceType,
+            placement.rotation
+          );
+          if (!checked.valid) {
+            showToast(checked.reason || 'Não é possível construir nessa posição.');
+            return;
+          }
+          placeConstructionBlock(
+            checked.lat,
+            checked.lng,
+            checked.level,
+            buildMaterial,
+            buildPieceType,
+            checked.rotation
+          );
+          return;
+        }
+      }
+
+      const groundPoint = new THREE.Vector3();
+      if (raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), groundPoint)) {
+        const anchorLat = worldAnchorRef.current.lat || user.location.lat;
+        const anchorLng = worldAnchorRef.current.lng || user.location.lng;
+        const lat = anchorLat - groundPoint.z / METER_SCALE / 111000;
+        const lng = anchorLng + groundPoint.x / METER_SCALE / (111320 * Math.cos((anchorLat * Math.PI) / 180));
+        const checked = getTerrainAwareConstructionPreview(lat, lng, buildLevel, buildPieceType, buildRotation);
+        if (!checked.valid) {
+          showToast(checked.reason || 'Não é possível construir nessa posição.');
+          return;
+        }
+        placeConstructionBlock(checked.lat, checked.lng, checked.level, buildMaterial, buildPieceType, checked.rotation);
+      }
+      return;
+    }
 
     // Check hit on nodes
     const nodeGroups = (Array.from(nodes3DMapRef.current.values()) as Node3DObject[]).map((n) => n.group);
@@ -955,12 +1331,17 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     : 999;
 
   const isWithinRange = selectedDistance <= 75;
+  const lastOwnBlock = user
+    ? [...constructionBlocks].reverse().find((block) => block.ownerId === user.uid)
+    : undefined;
 
   return (
     <div className="relative w-full h-full min-h-[500px] overflow-hidden bg-stone-950 select-none">
       {/* 3D WebGL Canvas Viewport */}
       <div
         ref={containerRef}
+        onPointerMove={handleBuildPointerMove}
+        onPointerLeave={() => setConstructionPreview(null)}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         className="w-full h-full cursor-grab active:cursor-grabbing"
@@ -1000,6 +1381,9 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <span className="text-[9px] font-mono font-bold text-amber-400 bg-amber-950/70 px-1.5 py-0.5 rounded border border-amber-600/40">
               {zoomStageInfo.icon} {Math.round(currentCameraDist)}m
+            </span>
+            <span className="text-[9px] font-mono font-bold text-sky-200 bg-slate-950/70 px-1.5 py-0.5 rounded border border-sky-700/40" title="Horário local aproximado pela longitude do mapa">
+              {dayNightState.phase === 'night' ? '🌙' : dayNightState.phase === 'dusk' ? '🌇' : dayNightState.phase === 'dawn' ? '🌅' : '☀️'} {dayNightState.localTimeLabel}
             </span>
 
             <button
@@ -1045,6 +1429,18 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           title="Abrir Dossiê de Espécies (ARK Island)"
         >
           <span className="text-sm">🦖</span>
+        </button>
+
+        <button
+          onClick={() => setIsBuildMode((active) => !active)}
+          className={`w-9 h-9 rounded-full font-black shadow-xl transition active:scale-90 cursor-pointer flex items-center justify-center border ${
+            isBuildMode
+              ? 'bg-orange-500 text-stone-950 border-orange-200 shadow-orange-500/50'
+              : 'bg-stone-900/90 text-orange-300 border-orange-800/70 hover:bg-stone-800'
+          }`}
+          title="Modo Construção"
+        >
+          <Cuboid className="w-5 h-5" />
         </button>
 
         {/* Reset North Compass */}
@@ -1105,6 +1501,111 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           </button>
         </div>
       </div>
+
+      {isBuildMode && (
+        <div className="absolute top-14 left-2 sm:left-4 z-30 w-56 pointer-events-auto">
+          <div className="rounded-2xl border border-orange-500/70 bg-stone-950/95 p-3 text-stone-100 shadow-2xl backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cuboid className="h-4 w-4 text-orange-400" />
+                <span className="text-xs font-black uppercase tracking-wide text-orange-300">Construção</span>
+              </div>
+              <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[9px] text-stone-400">{constructionBlocks.length} blocos</span>
+            </div>
+            <p className="mt-2 text-[10px] leading-relaxed text-stone-400">
+              Clique em uma face para encaixar na lateral ou em cima. Vãos horizontais suportam até 4 peças.
+            </p>
+            <p className="mt-1 text-[9px] leading-relaxed text-stone-500">
+              Fundações toleram 1,4m do solo e criam degraus automáticos. Altura: 32 blocos, com reforço a cada 8.
+            </p>
+            <div className={`mt-2 rounded-lg border px-2 py-1.5 text-[10px] font-bold ${
+              constructionPreview
+                ? constructionPreview.valid
+                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
+                  : 'border-rose-500/60 bg-rose-950/60 text-rose-300'
+                : 'border-stone-700 bg-stone-900 text-stone-400'
+            }`}>
+              {constructionPreview
+                ? constructionPreview.valid
+                  ? `✓ ${constructionPreview.reason || 'Posição válida — clique para construir'}`
+                  : `✕ ${constructionPreview.reason}`
+                : 'Mova o cursor sobre o terreno'}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {([
+                ['foundation', '▰ Fundação'],
+                ['pillar', '┃ Haste'],
+                ['block', '■ Bloco'],
+                ['beam', '━ Viga'],
+              ] as Array<[ConstructionPieceType, string]>).map(([pieceType, label]) => (
+                <button
+                  key={pieceType}
+                  onClick={() => {
+                    setBuildPieceType(pieceType);
+                    setBuildLevel((level) => pieceType === 'foundation' || pieceType === 'pillar' ? 0 : Math.max(1, level));
+                  }}
+                  className={`rounded-lg border px-2 py-1.5 text-[10px] font-bold ${
+                    buildPieceType === pieceType
+                      ? 'border-cyan-400 bg-cyan-600 text-white'
+                      : 'border-stone-700 bg-stone-900 text-stone-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {(['wood', 'stone'] as const).map((material) => (
+                <button
+                  key={material}
+                  onClick={() => setBuildMaterial(material)}
+                  className={`rounded-lg border px-2 py-1.5 text-[10px] font-bold ${
+                    buildMaterial === material
+                      ? 'border-orange-400 bg-orange-500 text-stone-950'
+                      : 'border-stone-700 bg-stone-900 text-stone-300'
+                  }`}
+                >
+                  {material === 'wood' ? '🪵 Madeira' : '🪨 Pedra'}
+                </button>
+              ))}
+            </div>
+            {buildPieceType === 'beam' && (
+              <button
+                onClick={() => setBuildRotation((rotation) => rotation === 0 ? 90 : 0)}
+                className="mt-2 w-full rounded-lg border border-stone-700 bg-stone-900 py-1.5 text-[10px] font-bold text-stone-300"
+              >
+                Girar viga: {buildRotation === 0 ? 'Leste/Oeste' : 'Norte/Sul'}
+              </button>
+            )}
+            <div className="mt-2 flex items-center justify-between rounded-lg border border-stone-800 bg-stone-900 p-1.5">
+              <span className="text-[10px] text-stone-400">Camada estrutural</span>
+              <div className="flex items-center gap-1">
+                <button onClick={() => setBuildLevel((level) => Math.max(buildPieceType === 'block' || buildPieceType === 'beam' ? 1 : 0, level - 1))} className="h-6 w-6 rounded bg-stone-800 text-xs">−</button>
+                <span className="w-5 text-center text-xs font-bold text-orange-300">{buildLevel}</span>
+                <button onClick={() => setBuildLevel((level) => Math.min(CONSTRUCTION_MAX_HEIGHT_BLOCKS, level + 1))} className="h-6 w-6 rounded bg-stone-800 text-xs">+</button>
+              </div>
+            </div>
+            <div className="mt-2 flex gap-1.5">
+              <button
+                disabled={!lastOwnBlock}
+                onClick={() => lastOwnBlock && removeConstructionBlock(lastOwnBlock.id)}
+                className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-stone-700 bg-stone-900 py-1.5 text-[10px] font-bold text-stone-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" /> Desfazer
+              </button>
+              <button onClick={clearOwnConstruction} className="rounded-lg border border-rose-800 bg-rose-950/70 px-2 py-1.5 text-[10px] font-bold text-rose-300">
+                Limpar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isPlayerSheltered && (
+        <div className="absolute bottom-20 left-1/2 z-20 -translate-x-1/2 rounded-full border border-emerald-400/60 bg-emerald-950/90 px-3 py-1.5 text-[10px] font-bold text-emerald-300 shadow-xl backdrop-blur-md">
+          <span className="flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5" /> Abrigo fechado: oculto dos dinossauros</span>
+        </div>
+      )}
 
       {/* Selected Node 3D Interaction Card */}
       {selectedNode && (
