@@ -386,8 +386,9 @@ function createRoadRibbonMesh(
     const sRightX = curr.x - normX * shoulderHalfWidth;
     const sRightZ = curr.z - normZ * shoulderHalfWidth;
 
-    const sLeftY = getTerrainElevationAt(sLeftX, sLeftZ, biome) + 0.08;
-    const sRightY = getTerrainElevationAt(sRightX, sRightZ, biome) + 0.08;
+    // Elevation layering: Shoulder slightly above base terrain, road clearly elevated
+    const sLeftY = getTerrainElevationAt(sLeftX, sLeftZ, biome) + 0.12;
+    const sRightY = getTerrainElevationAt(sRightX, sRightZ, biome) + 0.12;
 
     shoulderVerts.push(sLeftX, sLeftY, sLeftZ);
     shoulderVerts.push(sRightX, sRightY, sRightZ);
@@ -398,8 +399,8 @@ function createRoadRibbonMesh(
     const rRightX = curr.x - normX * halfWidth;
     const rRightZ = curr.z - normZ * halfWidth;
 
-    const rLeftY = getTerrainElevationAt(rLeftX, rLeftZ, biome) + 0.16;
-    const rRightY = getTerrainElevationAt(rRightX, rRightZ, biome) + 0.16;
+    const rLeftY = getTerrainElevationAt(rLeftX, rLeftZ, biome) + 0.22;
+    const rRightY = getTerrainElevationAt(rRightX, rRightZ, biome) + 0.22;
 
     roadVerts.push(rLeftX, rLeftY, rLeftZ);
     roadVerts.push(rRightX, rRightY, rRightZ);
@@ -429,8 +430,12 @@ function createRoadRibbonMesh(
     color: palette.roadBorderColor,
     roughness: 0.95,
     metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
+  shoulderMesh.renderOrder = 4;
   shoulderMesh.receiveShadow = true;
   roadGroup.add(shoulderMesh);
 
@@ -451,9 +456,13 @@ function createRoadRibbonMesh(
     map: dirtTexture,
     roughness: 0.92,
     metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
 
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+  roadMesh.renderOrder = 5;
   roadMesh.receiveShadow = true;
   roadGroup.add(roadMesh);
 
@@ -677,7 +686,8 @@ function createTerrainPolygonMesh(
     const vx = posAttr.getX(i);
     const vz = posAttr.getZ(i);
     const elev = getTerrainElevationAt(vx, vz, biome);
-    posAttr.setY(i, isWater ? elev - 0.22 : elev + 0.05);
+    // Water slightly recessed, park/grass sits flat directly on base ground (+0.02)
+    posAttr.setY(i, isWater ? elev - 0.22 : elev + 0.02);
   }
   shapeGeo.computeVertexNormals();
 
@@ -690,9 +700,13 @@ function createTerrainPolygonMesh(
     emissive: isWater ? palette.waterEmissive : 0x000000,
     emissiveIntensity: isWater ? 0.35 : 0.0,
     side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: isWater ? 1 : 0,
+    polygonOffsetUnits: isWater ? 1 : 0,
   });
 
   const mesh = new THREE.Mesh(shapeGeo, material);
+  mesh.renderOrder = isWater ? 2 : 1; // Lower than road shoulders (4) and roads (5)
   mesh.receiveShadow = !isWater;
   mesh.name = `3d_terrain_${polygon.id}`;
 

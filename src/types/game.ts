@@ -263,3 +263,11 @@ export interface BiomeInfo {
   dangerLevel: number; // 1-5 stars
   ambientSoundType: string;
 }
+
+export interface GameChatMessage {
+  id: string;
+  timestamp: number;
+  text: string;
+  sender?: string;
+  category: 'game' | 'combat' | 'taming' | 'level_up' | 'loot' | 'companion' | 'player';
+}

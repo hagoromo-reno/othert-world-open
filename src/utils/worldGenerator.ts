@@ -297,13 +297,14 @@ export function generateLocalWorldNodes(
             xpReward: 45,
             drops: [
               { itemId: 'herb_spore_shroom', minQty: 1, maxQty: 3, chance: 1.0 },
+              { itemId: 'narcoberry', minQty: 2, maxQty: 5, chance: 0.9 },
               { itemId: 'fiber_primitive', minQty: 1, maxQty: 2, chance: 0.6 },
             ],
           };
         } else {
           node = {
             id: nodeId,
-            name: 'Moita de Calêndula & Fibras (COMUM)',
+            name: 'Moita de Frutas & Fibras (COMUM)',
             type: 'foraging',
             biome: cellBiome,
             levelReq: 1,
@@ -317,8 +318,10 @@ export function generateLocalWorldNodes(
             isDepleted: false,
             xpReward: 20,
             drops: [
+              { itemId: 'mejoberry', minQty: 2, maxQty: 4, chance: 0.9 },
+              { itemId: 'narcoberry', minQty: 1, maxQty: 3, chance: 0.75 },
               { itemId: 'herb_marigold', minQty: 1, maxQty: 2, chance: 0.8 },
-              { itemId: 'fiber_primitive', minQty: 2, maxQty: 4, chance: 1.0 },
+              { itemId: 'fiber_primitive', minQty: 2, maxQty: 3, chance: 1.0 },
             ],
           };
         }

@@ -65,6 +65,8 @@ export interface DinoSpeciesConfig {
   baseDefense: number;
   baseSpeed: number; // m/s
   sprintSpeed: number;
+  isRideable?: boolean;
+  saddleLevelReq?: number;
   scale: number;
   scaleVariation: number; // e.g. 0.15 = +/-15%
   primaryColor: string;
@@ -148,11 +150,15 @@ export interface LiveDinosaur {
   lastAttackTime: number;
   spawnTime: number;
   
-  // Taming
+  // Taming System (ARK Style: Food Inventory, Hunger & Torpor Decay)
   isTamed: boolean;
   tameProgress: number; // 0 to 100
   tamerId?: string;
   customName?: string;
+  hunger?: number; // 0 to maxHunger (e.g. 1000)
+  maxHunger?: number;
+  tamingInventory?: Array<{ itemId: string; itemName: string; icon: string; quantity: number }>;
+  torporDrainRate?: number; // per second
   
   // Visual variations
   primaryColor: string;
@@ -167,6 +173,7 @@ export interface LiveDinosaur {
 export type CompanionCommand = 'follow' | 'stay' | 'harvest' | 'guard';
 export type CompanionStance = 'passive' | 'neutral' | 'aggressive';
 export type CompanionHarvestSpecialty = 'foliage_wood' | 'minerals_metal' | 'hunting_meat' | 'scout_aerial';
+export type CompanionActionState = 'idle' | 'moving_to_target' | 'gathering' | 'returning_to_player';
 
 export interface CompanionInventoryItem {
   itemId: string;
@@ -196,11 +203,16 @@ export interface TamedCompanion {
   heading: number;
   currentSpeed: number;
   
-  // Tactical Command & Stance
+  // Tactical Command & Action State
   command: CompanionCommand;
   stance: CompanionStance;
+  actionState?: CompanionActionState;
+  actionProgress?: number; // 0 to 100
   targetNodeId?: string | null;
   targetNodeName?: string | null;
+  targetNodeLat?: number | null;
+  targetNodeLng?: number | null;
+  harvestReachMeters?: number; // Size-based gathering reach (e.g. Bronto 25m, Rex 18m, Raptor 8m)
   
   // Weight & Inventory Capacity
   maxWeight: number; // in kg (e.g. Bronto 1400kg, Anky 850kg, Rex 950kg, Raptor 220kg)
@@ -210,6 +222,11 @@ export interface TamedCompanion {
   
   // Gathering Specialization
   harvestSpecialty: CompanionHarvestSpecialty;
+  
+  // Riding & Mount System
+  isRideable: boolean;
+  isMounted?: boolean;
+  rideSpeedMultiplier?: number; // Speed scaling when mounted
   
   // Cryopod reference
   cryopodItemId: string;

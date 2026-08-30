@@ -132,6 +132,55 @@ export function getDinoMaxWeight(speciesId: string, level: number): number {
   return Math.round(baseWeight + level * (baseWeight * 0.012));
 }
 
+export function getDinoHarvestReach(speciesId: string): number {
+  const s = speciesId.toLowerCase();
+  if (s.includes('bronto') || s.includes('titano') || s.includes('diplo')) {
+    return 26; // Giant sauropod neck reach (26 meters)
+  }
+  if (s.includes('t_rex') || s.includes('giga') || s.includes('spino') || s.includes('mammoth')) {
+    return 18; // Large apex reach (18 meters)
+  }
+  if (s.includes('stego') || s.includes('trike') || s.includes('anky') || s.includes('therizino')) {
+    return 14; // Medium tail/horn/claw reach (14 meters)
+  }
+  if (s.includes('carno') || s.includes('allosaurus') || s.includes('parasaur') || s.includes('quetzal')) {
+    return 11; // Medium agile reach (11 meters)
+  }
+  if (s.includes('raptor') || s.includes('ptera') || s.includes('dilo')) {
+    return 7; // Small dinosaur reach (7 meters)
+  }
+  return 5; // Dodo / small fauna reach (5 meters)
+}
+
+export function isDinoRideable(speciesId: string): boolean {
+  const s = speciesId.toLowerCase();
+  // Small creatures not rideable (e.g. Dodo, Dilophosaur, Compy, Dimorphodon)
+  if (s.includes('dodo') || s.includes('dilo') || s.includes('compy') || s.includes('dimorph')) {
+    return false;
+  }
+  return true;
+}
+
+export function getDinoRideSpeedMultiplier(speciesId: string): number {
+  const s = speciesId.toLowerCase();
+  if (s.includes('raptor') || s.includes('carno') || s.includes('ptera') || s.includes('allosaurus')) {
+    return 2.4; // High speed sprint mounts
+  }
+  if (s.includes('spino') || s.includes('t_rex') || s.includes('giga') || s.includes('baryonyx')) {
+    return 2.0; // Fast apex combat mounts
+  }
+  if (s.includes('parasaur') || s.includes('iguanodon') || s.includes('mammoth')) {
+    return 1.8; // Agile cruisers
+  }
+  if (s.includes('trike') || s.includes('stego') || s.includes('anky') || s.includes('doedi')) {
+    return 1.4; // Armored heavy mounts
+  }
+  if (s.includes('bronto') || s.includes('titano') || s.includes('diplo')) {
+    return 1.1; // Slow titan mounts
+  }
+  return 1.5;
+}
+
 export function createTamedCompanionFromDino(
   speciesId: string,
   level: number,
@@ -144,6 +193,9 @@ export function createTamedCompanionFromDino(
   const specialty = getDinoHarvestSpecialty(speciesId);
   const maxW = getDinoMaxWeight(speciesId, level);
   const maxHp = Math.round(config.baseHp * (1 + (level - 1) * 0.08));
+  const reach = getDinoHarvestReach(speciesId);
+  const rideable = isDinoRideable(speciesId);
+  const rideSpeedMult = getDinoRideSpeedMultiplier(speciesId);
 
   return {
     id: `companion_${speciesId}_${Date.now()}`,
@@ -164,13 +216,19 @@ export function createTamedCompanionFromDino(
     currentSpeed: 0,
     command: 'follow',
     stance: 'neutral',
+    actionState: 'idle',
+    actionProgress: 0,
     targetNodeId: null,
     targetNodeName: null,
+    harvestReachMeters: reach,
     maxWeight: maxW,
     currentWeight: 0,
     inventory: [],
     isEncumbered: false,
     harvestSpecialty: specialty,
+    isRideable: rideable,
+    isMounted: false,
+    rideSpeedMultiplier: rideSpeedMult,
     cryopodItemId: cryopodItemId || `cryopod_${speciesId}_${Date.now()}`,
     isSummoned: true,
     tamedAt: Date.now(),

@@ -360,20 +360,10 @@ export async function fetchMapFeatures(
   const maxLat = (centerLat + deltaLat).toFixed(6);
   const minLng = (centerLng - deltaLng).toFixed(6);
   const maxLng = (centerLng + deltaLng).toFixed(6);
-
-  // Compact Overpass QL query: Highways, Leisure Parks, Landuse Greens, Naturals/Waters, Waterways, and Buildings
   const bbox = `${minLat},${minLng},${maxLat},${maxLng}`;
 
-  // Calculate a tighter building bbox (200m radius instead of 650m) to keep the response size tiny and prevent timeouts in dense cities
-  const deltaLatBldg = 200 / metersPerLat;
-  const deltaLngBldg = 200 / metersPerLng;
-  const minLatBldg = (centerLat - deltaLatBldg).toFixed(6);
-  const maxLatBldg = (centerLat + deltaLatBldg).toFixed(6);
-  const minLngBldg = (centerLng - deltaLngBldg).toFixed(6);
-  const maxLngBldg = (centerLng + deltaLngBldg).toFixed(6);
-  const bboxBldg = `${minLatBldg},${minLngBldg},${maxLatBldg},${maxLngBldg}`;
-
-  const overpassQuery = `[out:json][timeout:15];(way["highway"](${bbox});way["leisure"~"park|garden|pitch"](${bbox});way["landuse"~"forest|grass|meadow|village_green"](${bbox});way["natural"~"water|wood|scrub|sand|beach"](${bbox});way["waterway"~"river|stream|canal"](${bbox});way["building"](${bboxBldg});node["amenity"~"cafe|restaurant|bank|pub|pharmacy|marketplace"](${bboxBldg});node["shop"](${bboxBldg});node["tourism"~"attraction|museum|viewpoint"](${bboxBldg});node["historic"](${bboxBldg}););out geom;`;
+  // Streamlined Overpass query for maximum speed (< 2s) across all mirrors
+  const overpassQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["natural"~"water|wood|scrub"](${bbox});way["landuse"~"forest|grass|residential"](${bbox});way["leisure"~"park|garden"](${bbox}););out geom;`;
 
   let rawData: any = null;
   let fetchedSource: 'osm' | 'procedural' = 'procedural';
@@ -385,10 +375,11 @@ export async function fetchMapFeatures(
     return cachedFeatureSet;
   }
 
-  // 2. Direct Server Proxy Query (Runs server-side without browser CORS restrictions, with fast 2.5s cap)
+  // 2. Direct Server Proxy Query (Runs server-side without browser CORS restrictions)
   try {
+    console.log(`[OSM Request] Requesting real-world map for coordinates (${centerLat.toFixed(5)}, ${centerLng.toFixed(5)}) with radius ${radiusMeters}m...`);
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 4000);
+    const tid = setTimeout(() => controller.abort(), 13500);
 
     const response = await fetch('/api/overpass-proxy', {
       method: 'POST',
@@ -408,15 +399,16 @@ export async function fetchMapFeatures(
           (el: any) => el.tags && el.tags.name && (el.tags.name === 'Avenida Imperial' || el.tags.name === 'Rio da Alvorada')
         );
         fetchedSource = isProcedural ? 'procedural' : 'osm';
-        console.log(`[OSM Map] Map features loaded successfully (Source: ${fetchedSource}, Elements: ${json.elements.length})`);
+        console.log(`[OSM Response] Status: ${fetchedSource.toUpperCase()} - Received ${json.elements.length} map elements for (${centerLat.toFixed(5)}, ${centerLng.toFixed(5)})`);
       }
     }
-  } catch (err) {
-    console.warn(`[OSM Map] Server proxy fetch error, generating procedural map:`, err);
+  } catch (err: any) {
+    console.warn(`[OSM Map Error] Server proxy fetch failed for (${centerLat.toFixed(5)}, ${centerLng.toFixed(5)}):`, err?.message || err);
   }
 
   // 3. Client-side procedural fallback if network completely failed
   if (!rawData || !Array.isArray(rawData.elements) || rawData.elements.length === 0) {
+    console.warn(`[OSM Fallback] Generating local procedural geometry for (${centerLat.toFixed(5)}, ${centerLng.toFixed(5)})`);
     const fallback = generateProceduralMapFeatures(centerLat, centerLng, radiusMeters, biome);
     mapCache.set(cacheKey, fallback);
     return fallback;

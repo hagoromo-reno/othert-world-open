@@ -3,7 +3,7 @@ import { ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Zap, Footprints, Com
 import { useGame } from '../../context/GameContext';
 
 export const VirtualJoystick: React.FC = () => {
-  const { movePlayerByDelta, isJoystickEnabled } = useGame();
+  const { movePlayerByDelta, isJoystickEnabled, activeCompanion, dismountCompanion } = useGame();
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(4); // Base = 4 (Walk), Sprint = 10 (Run)
   const [activeDirection, setActiveDirection] = useState<string | null>(null);
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
@@ -20,7 +20,13 @@ export const VirtualJoystick: React.FC = () => {
   const updateContinuousMovement = useCallback(() => {
     let dLat = 0;
     let dLng = 0;
-    const mult = speedMultiplier;
+    
+    // When mounted on a dinosaur, speed scales according to the dinosaur species speed!
+    const mountBonus = (activeCompanion && activeCompanion.isMounted)
+      ? (activeCompanion.rideSpeedMultiplier || 1.8)
+      : 1.0;
+
+    const mult = speedMultiplier * mountBonus;
     const step = baseStepPer50ms * mult;
 
     const keys = keysPressedRef.current;
@@ -46,7 +52,7 @@ export const VirtualJoystick: React.FC = () => {
       }
       movePlayerByDelta(dLat, dLng);
     }
-  }, [speedMultiplier, activeDirection, movePlayerByDelta]);
+  }, [speedMultiplier, activeDirection, activeCompanion?.isMounted, activeCompanion?.rideSpeedMultiplier, movePlayerByDelta]);
 
   // Tick interval when moving
   useEffect(() => {
@@ -132,22 +138,34 @@ export const VirtualJoystick: React.FC = () => {
       <div className="relative flex flex-col items-center">
         {/* Compact Speed & Minimize Floating Badge */}
         <div className="flex items-center gap-1.5 mb-1 bg-stone-950/70 backdrop-blur-md px-2 py-0.5 rounded-full border border-stone-800/80 shadow-md">
-          <button
-            onClick={() => setSpeedMultiplier((prev) => (prev === 4 ? 10 : 4))}
-            className={`text-[9px] font-black px-1.5 py-0.2 rounded-full flex items-center gap-0.5 transition cursor-pointer ${
-              speedMultiplier > 4
-                ? 'bg-amber-500 text-stone-950 font-bold'
-                : 'text-stone-400 hover:text-stone-200'
-            }`}
-            title="Alternar Velocidade (4x / 10x)"
-          >
-            <Zap className="w-2.5 h-2.5 text-amber-400" />
-            <span>{speedMultiplier > 4 ? '10x' : '4x'}</span>
-          </button>
+          {activeCompanion && activeCompanion.isMounted ? (
+            <button
+              onClick={dismountCompanion}
+              className="text-[9px] font-black px-2 py-0.5 rounded-full bg-emerald-500 text-stone-950 font-bold flex items-center gap-1 animate-pulse cursor-pointer shadow-md"
+              title="Clique para Desmontar"
+            >
+              <span>🏇</span>
+              <span>{activeCompanion.customName} ({activeCompanion.rideSpeedMultiplier}x)</span>
+              <span className="text-[8px] underline">Desmontar</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => setSpeedMultiplier((prev) => (prev === 4 ? 10 : 4))}
+              className={`text-[9px] font-black px-1.5 py-0.2 rounded-full flex items-center gap-0.5 transition cursor-pointer ${
+                speedMultiplier > 4
+                  ? 'bg-amber-500 text-stone-950 font-bold'
+                  : 'text-stone-400 hover:text-stone-200'
+              }`}
+              title="Alternar Velocidade (4x / 10x)"
+            >
+              <Zap className="w-2.5 h-2.5 text-amber-400" />
+              <span>{speedMultiplier > 4 ? '10x' : '4x'}</span>
+            </button>
+          )}
 
           <button
             onClick={() => setIsMinimized(true)}
-            className="text-stone-400 hover:text-stone-200 p-0.5"
+            className="text-stone-400 hover:text-stone-200 p-0.5 cursor-pointer"
             title="Minimizar"
           >
             <Minimize2 className="w-2.5 h-2.5" />

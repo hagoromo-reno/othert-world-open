@@ -6,6 +6,7 @@ import {
   Dungeon,
   Equipment,
   GameItem,
+  GameChatMessage,
   InventorySlot,
   MarketListing,
   ResourceNode,
@@ -26,6 +27,7 @@ import {
   CRAFTING_RECIPES,
   INITIAL_MARKET_LISTINGS,
   ITEMS_DATABASE,
+  SKILLS_CONFIG,
 } from '../data/gameData';
 import { DEFAULT_CHARACTER_APPEARANCE } from '../data/characterPresets';
 import { generateLocalWorldNodes } from '../utils/worldGenerator';
@@ -38,6 +40,7 @@ import {
   CompanionStance,
 } from '../types/dinosaur';
 import { ARK_ISLAND_DINOSAURS } from '../data/arkDinosaurDatabase';
+import { getDinoHarvestReach } from '../utils/companionService';
 import {
   generateWildDinosaurs,
   stepDinosaurSimulation,
@@ -112,9 +115,10 @@ interface GameContextType {
   recallCompanion: () => void;
   setCompanionCommand: (command: CompanionCommand) => void;
   setCompanionStance: (stance: CompanionStance) => void;
-  unloadCompanionInventory: () => void;
   feedCompanion: () => void;
   renameCompanion: (newName: string) => void;
+  mountCompanion: () => void;
+  dismountCompanion: () => void;
 
   
   // Actions
@@ -148,6 +152,14 @@ interface GameContextType {
   createMarketListing: (itemId: string, quantity: number, pricePerUnit: number) => boolean;
   cancelMarketListing: (listingId: string) => void;
   
+  chatLogs: import('../types/game').GameChatMessage[];
+  addChatMessage: (msg: Omit<import('../types/game').GameChatMessage, 'id' | 'timestamp'>) => void;
+  
+  // Taming Helpers
+  addFoodToTaming: (dinoId: string, itemId: string, quantity?: number) => void;
+  addNarcoticToTaming: (dinoId: string, itemId: string, quantity?: number) => void;
+  sendCompanionToHarvest: (node: ResourceNode) => void;
+
   closeLevelUpModal: () => void;
   showToast: (msg: string) => void;
 
@@ -289,18 +301,43 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser((prev) => (prev ? { ...prev, appearance: app } : null));
   }, []);
 
-  // Feedback notifications
+  // Feedback notifications & Live OSRS Chat Logs
+  const [chatLogs, setChatLogs] = useState<GameChatMessage[]>([
+    {
+      id: 'welcome_1',
+      timestamp: Date.now(),
+      text: 'Bem-vindo ao mundo pré-histórico de Othert World (ARK RPG)!',
+      category: 'game',
+    },
+    {
+      id: 'welcome_2',
+      timestamp: Date.now(),
+      text: 'Colete recursos, dome dinossauros e explore biomas reais.',
+      category: 'game',
+    },
+  ]);
+
+  const addChatMessage = useCallback((msg: Omit<GameChatMessage, 'id' | 'timestamp'>) => {
+    const newMsg: GameChatMessage = {
+      id: 'msg_' + Math.random().toString(36).substring(2, 9),
+      timestamp: Date.now(),
+      ...msg,
+    };
+    setChatLogs((prev) => [...prev.slice(-99), newMsg]);
+  }, []);
+
   const [levelUpModal, setLevelUpModal] = useState<LevelUpNotification | null>(null);
   const [notificationMsg, setNotificationMsg] = useState<string | null>(null);
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, category: GameChatMessage['category'] = 'game') => {
     setNotificationMsg(msg);
+    addChatMessage({ text: msg, category });
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     toastTimeoutRef.current = setTimeout(() => {
       setNotificationMsg(null);
     }, 3200);
-  }, []);
+  }, [addChatMessage]);
 
   // Invisibility timer countdown (1-second tick)
   useEffect(() => {
@@ -384,16 +421,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (newLevel > oldLevel) {
         // Level up event!
         sound.playLevelUp();
-        confetti({ particleCount: 80, spread: 60, origin: { y: 0.7 } });
+        confetti({ particleCount: 65, spread: 60, origin: { y: 0.7 } });
         
-        setLevelUpModal({
-          skill,
-          newLevel,
-          unlockedFeatures: [
-            `Novas vantagens e multiplicadores de ${skill.toUpperCase()} desbloqueados!`,
-            `Nível total de Habilidade aumentado.`,
-          ],
-        });
+        // Non-intrusive Toasty banner & Live OSRS Chat entry!
+        const skillName = SKILLS_CONFIG[skill]?.namePt || skill;
+        showToast(`🎉 NÍVEL AVANÇADO: Sua habilidade em ${skillName} subiu para o Nível ${newLevel}!`, 'level_up');
       }
 
       return {
@@ -571,6 +603,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     lastWorldGenCoordRef.current = { lat, lng };
     let isCancelled = false;
     const calculatedBiome = getBiomeAtLocation(lat, lng);
+    console.log(`[World Generation] Triggered dynamic terrain & ecosystem refresh at Lat ${lat.toFixed(5)}, Lng ${lng.toFixed(5)} (${calculatedBiome})`);
 
     // Instant procedural generation first so world is rendered without any delay
     const { nodes: instantNodes, dungeons: instantDungeons, currentBiome: instantBiome } = generateLocalWorldNodes(lat, lng, 500);
@@ -586,6 +619,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     fetchMapFeatures(lat, lng, 480, calculatedBiome)
       .then((features) => {
         if (isCancelled) return;
+        console.log(`[World Generation] Map features resolved: ${features.roads.length} roads, ${features.terrains.length} terrains, ${features.buildings.length} structures`);
         const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 500, features);
         setNodes(newNodes);
         setDungeons(newDungeons);
@@ -712,8 +746,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       
       setRealGpsCoord({ lat: geoLat, lng: geoLng });
 
-      // Ignore low accuracy GPS signals (> 80m) to avoid erratic jumps
-      if (pos.coords.accuracy > 80) {
+      // Accept GPS signal (allow desktop/Wi-Fi geolocation which has higher accuracy numbers)
+      if (pos.coords.accuracy > 5000) {
         return;
       }
 
@@ -726,8 +760,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         const dist = getDistanceMeters(prev.location.lat, prev.location.lng, geoLat, geoLng);
-        // Filter out micro-jitter (< 2.5m) to prevent screen shaking and continuous map refetches
-        if (dist < 2.5) {
+        // Filter out micro-jitter (< 1.5m) to prevent screen shaking
+        if (dist < 1.5) {
           return prev;
         }
 
@@ -800,9 +834,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const defaultName = name || 'Valdorion o Desbravador';
     const avatar = `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(defaultName)}&backgroundColor=b6e3f4,c0aede,d1d4f9`;
 
-    // Default coordinates: São Paulo (Ibirapuera Park / Primeval area) or User Location
-    const initialLat = -23.5874;
-    const initialLng = -46.6576;
+    // Default coordinates: São Paulo or captured GPS coordinate
+    let initialLat = -23.5874;
+    let initialLng = -46.6576;
+
+    if (realGpsCoord) {
+      initialLat = realGpsCoord.lat;
+      initialLng = realGpsCoord.lng;
+    }
 
     const newUser: UserProfile = {
       uid: 'usr_' + Math.random().toString(36).substring(2, 9),
@@ -847,10 +886,24 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unlockedWaypoints: [],
     };
 
+    // If geolocation is available in browser, capture initial seed position once
+    if (navigator.geolocation && !realGpsCoord) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          setRealGpsCoord({ lat, lng });
+          setUser((u) => (u ? { ...u, location: { ...u.location, lat, lng } } : u));
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 5000 }
+      );
+    }
+
     setUser(newUser);
     sound.playLevelUp();
     showToast(`Bem-vindo a Aethelgard, ${defaultName}!`);
-  }, [showToast]);
+  }, [realGpsCoord, showToast]);
 
   const logout = useCallback(() => {
     setUser(null);
@@ -897,50 +950,69 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Return character to real physical GPS coordinate position
   const returnToGps = useCallback(() => {
     if (navigator.geolocation) {
+      showToast('🛰️ Obtendo coordenadas de satélite GPS do dispositivo...');
+
+      const handleSuccess = (pos: GeolocationPosition) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const accuracy = Math.round(pos.coords.accuracy);
+        console.log(`[GPS Teleport] Successfully acquired GPS: Lat ${lat.toFixed(6)}, Lng ${lng.toFixed(6)} (Accuracy: ${accuracy}m)`);
+        
+        setRealGpsCoord({ lat, lng });
+        setIsGpsActive(true);
+        setHasMovedVirtually(false);
+        setUser((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            location: {
+              ...prev.location,
+              lat,
+              lng,
+              accuracy: pos.coords.accuracy,
+              heading: pos.coords.heading || prev.location.heading || 0,
+            },
+          };
+        });
+        sound.playVictory();
+        showToast(`📍 Posicionado em Lat ${lat.toFixed(4)}, Lng ${lng.toFixed(4)} (GPS ±${accuracy}m)!`);
+      };
+
+      const handleFallback = () => {
+        // Fallback to low-accuracy (Network/Wi-Fi fast geolocation) without hardware lock timeout
+        navigator.geolocation.getCurrentPosition(
+          handleSuccess,
+          (err) => {
+            console.warn('[GPS Error] Geolocation query failed:', err.code, err.message);
+            if (realGpsCoord) {
+              setHasMovedVirtually(false);
+              setUser((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  location: {
+                    ...prev.location,
+                    lat: realGpsCoord.lat,
+                    lng: realGpsCoord.lng,
+                  },
+                };
+              });
+              showToast(`📍 Retornado ao último GPS: Lat ${realGpsCoord.lat.toFixed(4)}, Lng ${realGpsCoord.lng.toFixed(4)}`);
+            } else {
+              showToast(`⚠️ Falha ao obter GPS (${err.message}). Permita acesso à localização no navegador.`);
+            }
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      };
+
       navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          setRealGpsCoord({ lat, lng });
-          setIsGpsActive(true);
-          setHasMovedVirtually(false);
-          setUser((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              location: {
-                ...prev.location,
-                lat,
-                lng,
-                accuracy: pos.coords.accuracy,
-                heading: pos.coords.heading || prev.location.heading || 0,
-              },
-            };
-          });
-          sound.playVictory();
-          showToast('📍 Retornado à sua localização GPS real!');
-        },
+        handleSuccess,
         (err) => {
-          console.warn('GPS query error on returnToGps:', err.message);
-          if (realGpsCoord) {
-            setHasMovedVirtually(false);
-            setUser((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                location: {
-                  ...prev.location,
-                  lat: realGpsCoord.lat,
-                  lng: realGpsCoord.lng,
-                },
-              };
-            });
-            showToast('📍 Retornado à última posição GPS conhecida.');
-          } else {
-            showToast('⚠️ Permissão de GPS necessária para retornar à sua localização real.');
-          }
+          console.warn('[GPS HighAccuracy Timeout/Fail] Trying standard geolocation...', err.message);
+          handleFallback();
         },
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 1000 }
+        { enableHighAccuracy: true, timeout: 4000, maximumAge: 10000 }
       );
     } else if (realGpsCoord) {
       setHasMovedVirtually(false);
@@ -1958,11 +2030,99 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user, dinos, respawnInvisibilityRemaining, showToast]
   );
 
+  // Feed unconscious dinosaur to build taming inventory (ARK Style Taming)
+  const addFoodToTaming = useCallback(
+    (dinoId: string, itemId: string, quantity: number = 1) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target || !target.isUnconscious) {
+        showToast('O dinossauro precisa estar inconsciente para você colocar alimentos no inventário!');
+        return;
+      }
+
+      const invSlot = user.inventory.find((s) => s.item.id === itemId);
+      if (!invSlot || invSlot.quantity < quantity) {
+        showToast('Quantidade insuficiente deste item na sua mochila.');
+        return;
+      }
+
+      const itemInfo = ITEMS_DATABASE[itemId];
+      if (!itemInfo) return;
+
+      // Remove from player inventory
+      removeItemFromInventory(itemId, quantity);
+
+      // Add to dino taming inventory
+      setDinos((prev) =>
+        prev.map((d) => {
+          if (d.id !== dinoId) return d;
+          const currentInv = d.tamingInventory ? [...d.tamingInventory] : [];
+          const existing = currentInv.find((f) => f.itemId === itemId);
+          if (existing) {
+            existing.quantity += quantity;
+          } else {
+            currentInv.push({
+              itemId,
+              itemName: itemInfo.name,
+              icon: itemInfo.icon || '🍖',
+              quantity,
+            });
+          }
+          return {
+            ...d,
+            tamingInventory: currentInv,
+          };
+        })
+      );
+
+      sound.playCook();
+      showToast(`🥩 Adicionado ${quantity}x ${itemInfo.name} ao inventário de domesticação!`, 'taming');
+    },
+    [user, dinos, removeItemFromInventory, showToast]
+  );
+
+  // Administer Narcotic / Sedative to keep unconscious dino asleep
+  const addNarcoticToTaming = useCallback(
+    (dinoId: string, itemId: string, quantity: number = 1) => {
+      if (!user) return;
+      const target = dinos.find((d) => d.id === dinoId);
+      if (!target || !target.isUnconscious) {
+        showToast('O dinossauro não está inconsciente.');
+        return;
+      }
+
+      const invSlot = user.inventory.find((s) => s.item.id === itemId);
+      if (!invSlot || invSlot.quantity < quantity) {
+        showToast('Você não possui este sedativo na mochila.');
+        return;
+      }
+
+      removeItemFromInventory(itemId, quantity);
+
+      // Boost torpor
+      const torporGain = (itemId === 'narcotic' ? 50 : 15) * quantity;
+      setDinos((prev) =>
+        prev.map((d) => {
+          if (d.id !== dinoId) return d;
+          const newTorpor = Math.min(d.maxTorpor || 100, d.torpor + torporGain);
+          return {
+            ...d,
+            torpor: newTorpor,
+          };
+        })
+      );
+
+      sound.playTranquilizer();
+      showToast(`💤 Sedativo administrado (+${torporGain} Torpor)! O dinossauro permanecerá dormindo.`, 'taming');
+    },
+    [user, dinos, removeItemFromInventory, showToast]
+  );
+
   const tameDino = useCallback(
     (dinoId: string) => {
       if (!user) return;
       if (respawnInvisibilityRemaining > 0) {
-        showToast('🛡️ Você está sob Camuflagem Pós-Morte! Cancele-a ou aguarde o tempo expirar para domesticar dinossauros.');
+        showToast('🛡️ Você está sob Camuflagem Pós-Morte! Cancele-a para domesticar.');
         return;
       }
       const target = dinos.find((d) => d.id === dinoId);
@@ -1974,7 +2134,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cryopodItem: GameItem = {
         id: `cryopod_${target.speciesId}_${Date.now()}`,
         name: `Criocápsula: ${config.name} Nv.${target.level}`,
-        description: `Criocápsula holográfica contendo um ${config.name} domesticado (Nível ${target.level}, HP Máx ${target.maxHp}, Dano ${config.baseAttack}). Leal à sua tribo!`,
+        description: `Criocápsula holográfica contendo um ${config.name} domesticado (Nível ${target.level}, HP Máx ${target.maxHp}, Dano ${config.baseAttack}). Use a partir da mochila quando desejar invocá-lo!`,
         icon: '🦕',
         rarity: target.level >= 50 ? 'legendary' : target.level >= 25 ? 'epic' : 'rare',
         category: 'consumable',
@@ -1982,36 +2142,61 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         stackable: false,
       };
 
-      // Create Companion Object
-      const companion = createTamedCompanionFromDino(
-        target.speciesId,
-        target.level,
-        target.lat,
-        target.lng,
-        target.customName || config.name,
-        cryopodItem.id
-      );
-      companion.isSummoned = true;
-      setActiveCompanion(companion);
-
-      // Add to inventory
+      // Add Cryopod to inventory (DOES NOT ENTER ACTIVE PARTY DIRECTLY)
       addItemToInventory(cryopodItem, 1);
 
       // Feedback & Celebrations
       sound.playLevelUp();
       confetti({ particleCount: 75, spread: 85, origin: { y: 0.6 } });
       showToast(
-        `🌟 ${config.name} Nv.${target.level} foi DOMESTICADO e entrou para a sua Party como Companheiro Ativo! Criocápsula guardada na mochila.`
+        `🌟 ${config.name} Nv.${target.level} foi 100% DOMESTICADO e transformado em Criocápsula na sua Mochila!`,
+        'taming'
       );
 
-      awardXp('combat', 500);
-      awardXp('hunting', 400);
+      awardXp('hunting', 450);
+      awardXp('combat', 350);
 
       // Remove from wild scene
       setDinos((prev) => prev.filter((d) => d.id !== dinoId));
       setSelectedDino(null);
     },
-    [user, dinos, addItemToInventory, awardXp, showToast]
+    [user, dinos, respawnInvisibilityRemaining, addItemToInventory, awardXp, showToast]
+  );
+
+  // Send companion to harvest a specific natural resource node with size-based reach
+  const sendCompanionToHarvest = useCallback(
+    (node: ResourceNode) => {
+      if (!activeCompanion || !activeCompanion.isSummoned) {
+        showToast('Você precisa ter um dinossauro companheiro invocado ao seu lado!');
+        return;
+      }
+
+      if (activeCompanion.currentWeight >= activeCompanion.maxWeight) {
+        showToast(`⚠️ ${activeCompanion.customName} está sobrecarregado (Carga Máxima)! Descarregue o alforje primeiro.`);
+        return;
+      }
+
+      const reach = activeCompanion.harvestReachMeters || getDinoHarvestReach(activeCompanion.speciesId);
+
+      setActiveCompanion((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          command: 'harvest',
+          actionState: 'moving_to_target',
+          actionProgress: 0,
+          targetNodeId: node.id,
+          targetNodeName: node.name,
+          targetNodeLat: node.lat,
+          targetNodeLng: node.lng,
+          targetLat: node.lat,
+          targetLng: node.lng,
+        };
+      });
+
+      showToast(`🦕 ${activeCompanion.customName} está se movendo até "${node.name}" (Alcance de coleta: ${reach}m)!`, 'companion');
+    },
+    [activeCompanion, showToast]
   );
 
   const summonCompanion = useCallback(
@@ -2102,9 +2287,186 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [activeCompanion, showToast]
   );
 
+  // Active Companion Autonomous Harvesting & Movement Ticker (Runs every 1s)
+  useEffect(() => {
+    if (!activeCompanion || !activeCompanion.isSummoned || !user) return;
+
+    const companionInterval = setInterval(() => {
+      setActiveCompanion((comp) => {
+        if (!comp || !comp.isSummoned) return comp;
+
+        // If player is mounted on companion, sync position with player
+        if (comp.isMounted) {
+          return {
+            ...comp,
+            lat: user.location.lat,
+            lng: user.location.lng,
+            targetLat: user.location.lat,
+            targetLng: user.location.lng,
+            actionState: 'idle',
+          };
+        }
+
+        const reach = comp.harvestReachMeters || getDinoHarvestReach(comp.speciesId);
+        const distToPlayer = getDistanceMeters(comp.lat, comp.lng, user.location.lat, user.location.lng);
+
+        // 1. If currently Encumbered (Full Backpack), stop harvesting and return to player
+        if (comp.isEncumbered || comp.currentWeight >= comp.maxWeight) {
+          if (distToPlayer > 5) {
+            const headingToPlayer = Math.atan2(user.location.lat - comp.lat, user.location.lng - comp.lng);
+            const stepLat = Math.cos(headingToPlayer) * 0.000045;
+            const stepLng = Math.sin(headingToPlayer) * 0.000045;
+            return {
+              ...comp,
+              lat: comp.lat + stepLat,
+              lng: comp.lng + stepLng,
+              actionState: 'returning_to_player',
+              heading: headingToPlayer,
+            };
+          }
+          return {
+            ...comp,
+            actionState: 'idle',
+            command: 'follow',
+          };
+        }
+
+        // 2. Autonomous Resource Seeking when Command is 'harvest'
+        if (comp.command === 'harvest') {
+          // If no target node or target depleted, find NEAREST matching resource node around companion!
+          let targetNode = nodes.find((n) => n.id === comp.targetNodeId && !n.isDepleted);
+          
+          if (!targetNode) {
+            // Find valid candidate nodes within 75m of companion
+            const nearbyNodes = nodes
+              .filter((n) => !n.isDepleted)
+              .map((n) => ({
+                node: n,
+                dist: getDistanceMeters(comp.lat, comp.lng, n.lat, n.lng),
+              }))
+              .sort((a, b) => a.dist - b.dist);
+
+            if (nearbyNodes.length > 0 && nearbyNodes[0].dist <= 75) {
+              targetNode = nearbyNodes[0].node;
+            }
+          }
+
+          if (targetNode) {
+            const distToNode = getDistanceMeters(comp.lat, comp.lng, targetNode.lat, targetNode.lng);
+
+            // Within size-based harvest reach (e.g. Bronto 26m, Rex 18m, Raptor 7m)
+            if (distToNode <= reach) {
+              const currentProg = (comp.actionProgress || 0) + 34; // 3 ticks to harvest
+
+              if (currentProg >= 100) {
+                // Yield harvest
+                const harvestYield = generateCompanionHarvest(comp.harvestSpecialty, comp.level);
+                const updatedInv = [...comp.inventory];
+
+                harvestYield.items.forEach((item) => {
+                  const existing = updatedInv.find((s) => s.itemId === item.itemId);
+                  const dbItem = ITEMS_DATABASE[item.itemId];
+                  if (existing) {
+                    existing.quantity += item.quantity;
+                  } else {
+                    updatedInv.push({
+                      itemId: item.itemId,
+                      itemName: dbItem?.name || item.itemId,
+                      itemIcon: dbItem?.icon || '📦',
+                      quantity: item.quantity,
+                      unitWeight: getItemUnitWeight(item.itemId),
+                    });
+                  }
+                });
+
+                const newWeight = calculateCompanionInventoryWeight(updatedInv);
+                const isOver = newWeight >= comp.maxWeight;
+
+                showToast(`🦕 ${comp.customName}: ${harvestYield.message}`, 'companion');
+
+                return {
+                  ...comp,
+                  inventory: updatedInv,
+                  currentWeight: newWeight,
+                  isEncumbered: isOver,
+                  actionState: isOver ? 'returning_to_player' : 'idle',
+                  actionProgress: 0,
+                  targetNodeId: null,
+                  targetNodeName: null,
+                };
+              }
+
+              return {
+                ...comp,
+                actionState: 'gathering',
+                actionProgress: currentProg,
+                targetNodeId: targetNode.id,
+                targetNodeName: targetNode.name,
+              };
+            } else {
+              // Move towards node
+              const headingToNode = Math.atan2(targetNode.lat - comp.lat, targetNode.lng - comp.lng);
+              const stepLat = Math.cos(headingToNode) * 0.000045;
+              const stepLng = Math.sin(headingToNode) * 0.000045;
+
+              return {
+                ...comp,
+                lat: comp.lat + stepLat,
+                lng: comp.lng + stepLng,
+                heading: headingToNode,
+                actionState: 'moving_to_target',
+                targetNodeId: targetNode.id,
+                targetNodeName: targetNode.name,
+              };
+            }
+          }
+        }
+
+        // 3. Normal Follow Player
+        if (comp.command === 'follow') {
+          if (distToPlayer > 8) {
+            const headingToPlayer = Math.atan2(user.location.lat - comp.lat, user.location.lng - comp.lng);
+            const stepLat = Math.cos(headingToPlayer) * 0.000045;
+            const stepLng = Math.sin(headingToPlayer) * 0.000045;
+            return {
+              ...comp,
+              lat: comp.lat + stepLat,
+              lng: comp.lng + stepLng,
+              heading: headingToPlayer,
+              actionState: 'moving_to_target',
+            };
+          }
+          return {
+            ...comp,
+            actionState: 'idle',
+          };
+        }
+
+        return comp;
+      });
+    }, 1000);
+
+    return () => clearInterval(companionInterval);
+  }, [activeCompanion?.isSummoned, activeCompanion?.command, activeCompanion?.isMounted, user?.location.lat, user?.location.lng, nodes, showToast]);
+
   const unloadCompanionInventory = useCallback(() => {
-    if (!activeCompanion || activeCompanion.inventory.length === 0) {
+    if (!activeCompanion || !user) return;
+
+    if (activeCompanion.inventory.length === 0) {
       showToast(`ℹ️ O alforje do dinossauro já está vazio.`);
+      return;
+    }
+
+    // Check distance between player and dinosaur
+    const dist = getDistanceMeters(
+      user.location.lat,
+      user.location.lng,
+      activeCompanion.lat,
+      activeCompanion.lng
+    );
+
+    if (dist > 15 && !activeCompanion.isMounted) {
+      showToast(`⚠️ O dinossauro está a ${dist}m de distância! Aproxime-se dele ou chame-o para seguir antes de descarregar.`);
       return;
     }
 
@@ -2143,7 +2505,34 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     showToast(
       `📦 Descarregados ${totalItems} itens (${clearedWeight}kg) do alforje diretamente para a sua mochila!`
     );
-  }, [activeCompanion, addItemToInventory, showToast]);
+  }, [activeCompanion, user, addItemToInventory, showToast]);
+
+  // Mount & Dismount Companion System
+  const mountCompanion = useCallback(() => {
+    if (!activeCompanion || !activeCompanion.isSummoned || !user) return;
+
+    if (!activeCompanion.isRideable) {
+      showToast(`⚠️ ${activeCompanion.customName} não possui porte para ser montado!`);
+      return;
+    }
+
+    const dist = getDistanceMeters(user.location.lat, user.location.lng, activeCompanion.lat, activeCompanion.lng);
+    if (dist > 16) {
+      showToast(`⚠️ Aproxime-se de ${activeCompanion.customName} para montar (${dist}m de distância).`);
+      return;
+    }
+
+    setActiveCompanion((prev) => (prev ? { ...prev, isMounted: true, command: 'follow' } : null));
+    sound.playLevelUp();
+    confetti({ particleCount: 35, spread: 50 });
+    showToast(`🏇 Você montou em ${activeCompanion.customName}! Velocidade de locomoção ampliada.`);
+  }, [activeCompanion, user, showToast]);
+
+  const dismountCompanion = useCallback(() => {
+    if (!activeCompanion) return;
+    setActiveCompanion((prev) => (prev ? { ...prev, isMounted: false } : null));
+    showToast(`🦶 Você desmontou de ${activeCompanion.customName}.`);
+  }, [activeCompanion, showToast]);
 
   const feedCompanion = useCallback(() => {
     if (!activeCompanion || !user) return;
@@ -2248,6 +2637,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unloadCompanionInventory,
         feedCompanion,
         renameCompanion,
+        mountCompanion,
+        dismountCompanion,
         loginWithGoogle,
         logout,
         toggleMute,
@@ -2275,6 +2666,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cancelMarketListing,
         closeLevelUpModal,
         showToast,
+        chatLogs,
+        addChatMessage,
+        addFoodToTaming,
+        addNarcoticToTaming,
+        sendCompanionToHarvest,
         communityDiscoveries,
         boardMessages,
         activeRaids,

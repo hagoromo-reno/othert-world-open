@@ -35,6 +35,8 @@ interface CompanionModalProps {
   onRecallToCryopod: () => void;
   onFeedCompanion: () => void;
   onRenameCompanion: (newName: string) => void;
+  onMountCompanion?: () => void;
+  onDismountCompanion?: () => void;
 }
 
 export const CompanionModal: React.FC<CompanionModalProps> = ({
@@ -47,6 +49,8 @@ export const CompanionModal: React.FC<CompanionModalProps> = ({
   onRecallToCryopod,
   onFeedCompanion,
   onRenameCompanion,
+  onMountCompanion,
+  onDismountCompanion,
 }) => {
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameInput, setNameInput] = useState('');
@@ -232,11 +236,37 @@ export const CompanionModal: React.FC<CompanionModalProps> = ({
             </div>
           )}
 
-          {/* UNLOAD ALL RESOURCES BUTTON (DESTAQUE) */}
+          {/* MOUNT / DISMOUNT ACTION BUTTON */}
+          {companion.isRideable && (
+            <button
+              onClick={() => {
+                if (companion.isMounted) {
+                  onDismountCompanion?.();
+                } else {
+                  onMountCompanion?.();
+                  onClose();
+                }
+              }}
+              className={`w-full py-3 px-4 rounded-2xl font-black text-sm transition flex items-center justify-center gap-2 shadow-lg cursor-pointer ${
+                companion.isMounted
+                  ? 'bg-red-950 hover:bg-red-900 border border-red-500 text-red-200'
+                  : 'bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-stone-950 border border-emerald-300'
+              }`}
+            >
+              <span>{companion.isMounted ? '🦶' : '🏇'}</span>
+              <span>
+                {companion.isMounted
+                  ? `Desmontar de ${companion.customName}`
+                  : `Montar em ${companion.customName} (Velocidade ${companion.rideSpeedMultiplier || 1.8}x)`}
+              </span>
+            </button>
+          )}
+
+          {/* UNLOAD ALL RESOURCES BUTTON (DESTAQUE COM DISTÂNCIA) */}
           <button
             onClick={onUnloadInventory}
             disabled={companion.inventory.length === 0}
-            className={`w-full py-3.5 px-4 rounded-2xl font-black text-sm transition flex items-center justify-center gap-2.5 shadow-xl cursor-pointer ${
+            className={`w-full py-3 px-4 rounded-2xl font-black text-sm transition flex items-center justify-center gap-2.5 shadow-xl cursor-pointer ${
               companion.inventory.length > 0
                 ? 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 hover:from-amber-400 hover:to-yellow-300 active:scale-[0.98] text-stone-950 border-2 border-yellow-200 ring-4 ring-amber-500/30'
                 : 'bg-stone-800 text-stone-500 border border-stone-700 cursor-not-allowed'
@@ -245,7 +275,7 @@ export const CompanionModal: React.FC<CompanionModalProps> = ({
             <ArrowDownToLine className="w-5 h-5" />
             <span>
               {companion.inventory.length > 0
-                ? `Descarregar Tudo para Minha Mochila (${companion.inventory.reduce(
+                ? `Descarregar Tudo (${companion.inventory.reduce(
                     (s, i) => s + i.quantity,
                     0
                   )} itens - ${companion.currentWeight}kg)`

@@ -66,15 +66,34 @@ export const CompanionQuickHUD: React.FC<CompanionQuickHUDProps> = ({
                 </span>
               </div>
 
-              {/* Status Badge */}
-              <div className="flex items-center gap-1 mt-0.5">
+              {/* Specialty Badge & Status Badge */}
+              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                <span className="text-[8px] font-extrabold px-1.5 py-0.2 rounded-md bg-stone-900 text-stone-300 border border-stone-700/80">
+                  {companion.harvestSpecialty === 'foliage_wood' && '🪵 Madeiras & Fibras'}
+                  {companion.harvestSpecialty === 'minerals_metal' && '⛏️ Metais & Rochas'}
+                  {companion.harvestSpecialty === 'hunting_meat' && '🥩 Carnes & Couro'}
+                  {companion.harvestSpecialty === 'scout_aerial' && '🦅 Pesca & Aéreo'}
+                </span>
+
                 {isEncumbered ? (
                   <span className="text-[9px] font-black text-rose-300 bg-rose-900/80 px-1.5 py-0.2 rounded-full flex items-center gap-1 animate-pulse border border-rose-500">
                     <AlertTriangle className="w-2.5 h-2.5" /> CHEIO (Descarregar)
                   </span>
+                ) : companion.actionState === 'moving_to_target' ? (
+                  <span className="text-[9px] font-bold text-amber-300 bg-amber-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-amber-500/50 animate-pulse">
+                    <Footprints className="w-2.5 h-2.5 animate-bounce" /> Indo até {companion.targetNodeName || 'Recurso'}
+                  </span>
+                ) : companion.actionState === 'gathering' ? (
+                  <span className="text-[9px] font-bold text-emerald-300 bg-emerald-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-emerald-500/50">
+                    <Pickaxe className="w-2.5 h-2.5 animate-spin" /> Coletando ({companion.actionProgress || 0}%)
+                  </span>
+                ) : companion.actionState === 'returning_to_player' ? (
+                  <span className="text-[9px] font-bold text-cyan-300 bg-cyan-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-cyan-500/50">
+                    <Footprints className="w-2.5 h-2.5" /> Retornando c/ Carga
+                  </span>
                 ) : companion.command === 'harvest' ? (
                   <span className="text-[9px] font-bold text-emerald-300 bg-emerald-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-emerald-500/40">
-                    <Pickaxe className="w-2.5 h-2.5 animate-bounce" /> {companion.targetNodeName || 'Garimpando'}
+                    <Pickaxe className="w-2.5 h-2.5" /> {companion.targetNodeName || 'Pronto p/ Colher'}
                   </span>
                 ) : companion.command === 'guard' ? (
                   <span className="text-[9px] font-bold text-blue-300 bg-blue-950 px-1.5 py-0.2 rounded-full flex items-center gap-1 border border-blue-500/40">

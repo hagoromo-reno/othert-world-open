@@ -387,15 +387,10 @@ export function stepDinosaurSimulation(
   const dinosMap = new Map<string, LiveDinosaur>();
   workingDinos.forEach((d) => dinosMap.set(d.id, d));
 
-  const updatedDinos: LiveDinosaur[] = workingDinos
-    .map((dino) => {
-      // 0. Handle Carcass / Dead State
-      if (dino.isDead || dino.state === 'dead' || dino.hp <= 0) {
+  const updatedDinos: LiveDinosaur[] = workingDinos.map((dino): LiveDinosaur => {
+      // If dead, despawn after 45 seconds
+      if (dino.isDead) {
         const deadAt = dino.deadAt || Date.now();
-        // Decompose and remove after 60 seconds (60,000 ms)
-        if (Date.now() - deadAt > 60000) {
-          return null;
-        }
         return {
           ...dino,
           hp: 0,
@@ -413,16 +408,62 @@ export function stepDinosaurSimulation(
         dino.torpor >= (dino.maxTorpor || 100) * 0.75;
 
       if (isKnockedOut) {
-        // Torpor slowly decays over time (1 torpor per 4 seconds) if not fed
-        const torporDecay = deltaSec * 0.25;
-        const newTorpor = Math.max(0, dino.torpor - torporDecay);
-        const wakingUp = newTorpor <= (dino.maxTorpor || 100) * 0.2;
+        // Torpor decays over time (e.g. 1.2 torpor/s base)
+        const torporDrain = (dino.torporDrainRate || 1.2) * deltaSec;
+        const newTorpor = Math.max(0, dino.torpor - torporDrain);
+        const wakingUp = newTorpor <= 15;
+
+        // Hunger increases over time (dino gets hungry)
+        const maxHunger = dino.maxHunger || 1000;
+        let currentHunger = Math.min(maxHunger, (dino.hunger || 0) + deltaSec * 3.5);
+        let tameProgress = dino.tameProgress || 0;
+        let tamingInv = dino.tamingInventory ? [...dino.tamingInventory] : [];
+        let isTamed = dino.isTamed || false;
+
+        // When dino has sufficient hunger (e.g. >= 80), it consumes 1 food item from taming inventory if available!
+        if (currentHunger >= 80 && tamingInv.length > 0) {
+          const foodIdx = tamingInv.findIndex((f) => f.quantity > 0);
+          if (foodIdx >= 0) {
+            const food = tamingInv[foodIdx];
+            currentHunger = Math.max(0, currentHunger - 80);
+            
+            // Taming progress per food item
+            let progressGain = 12;
+            if (food.itemId === 'raw_prime_meat') progressGain = 28;
+            else if (food.itemId === 'mejoberry') progressGain = 16;
+            else if (food.itemId === 'raw_meat' || food.itemId === 'raw_trout') progressGain = 12;
+            else if (food.itemId === 'narcoberry') {
+              progressGain = 2;
+            }
+
+            tameProgress = Math.min(100, tameProgress + progressGain);
+            if (tameProgress >= 100) {
+              isTamed = true;
+            }
+
+            // Deduct food item
+            if (food.quantity <= 1) {
+              tamingInv.splice(foodIdx, 1);
+            } else {
+              tamingInv[foodIdx] = { ...food, quantity: food.quantity - 1 };
+            }
+          }
+        }
 
         return {
           ...dino,
           torpor: newTorpor,
-          isUnconscious: !wakingUp,
-          state: wakingUp ? ('grazing' as DinoAIState) : ('sleeping' as DinoAIState),
+          hunger: currentHunger,
+          maxHunger,
+          tameProgress,
+          tamingInventory: tamingInv,
+          isTamed,
+          isUnconscious: !wakingUp && !isTamed,
+          state: isTamed
+            ? ('tamed_following' as DinoAIState)
+            : wakingUp
+            ? ('grazing' as DinoAIState)
+            : ('sleeping' as DinoAIState),
           currentSpeed: 0,
         };
       }
@@ -656,8 +697,7 @@ export function stepDinosaurSimulation(
         state: nextState,
         stateTimer: dino.stateTimer + deltaSec,
       };
-    })
-    .filter((d): d is LiveDinosaur => d !== null);
+    });
 
   return { updatedDinos, playerAttackedDamage, combatMessages };
 }

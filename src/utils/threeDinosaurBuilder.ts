@@ -975,6 +975,17 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
   const targetPos = new THREE.Vector3();
   let targetRotY = 0;
 
+  // The AI publishes geographic snapshots at a much lower frequency than the
+  // renderer. Keep a short visual segment between snapshots so the creature
+  // travels at a constant pace instead of accelerating toward a point, stopping,
+  // and then starting again on the next simulation tick.
+  const lastTargetPos = new THREE.Vector3().copy(targetPos);
+  const movementStartPos = new THREE.Vector3();
+  const movementEndPos = new THREE.Vector3();
+  let movementStartTime = 0;
+  let movementDuration = 0;
+  let hasMovementSegment = false;
+
   // Base Y height for torso depending on archetype
   const baseTorsoY =
     config.archetype === 'sauropod'
@@ -995,22 +1006,57 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
   // DYNAMIC THREE.JS PROCEDURAL ANIMATION & 60 FPS CONTINUOUS LOCOMOTION LOOP
   // =========================================================================
   const animate = (time: number, delta: number, biome: BiomeType = 'primeval_forest') => {
-    // 1. Continuous Smooth Spatial Locomotion towards GPS target position
-    const dx = targetPos.x - group.position.x;
-    const dz = targetPos.z - group.position.z;
-    const distSq = dx * dx + dz * dz;
+    const isDead = dino.isDead || dino.state === 'dead' || dino.hp <= 0;
+    const isSleeping =
+      dino.isUnconscious ||
+      dino.state === 'sleeping' ||
+      dino.torpor >= (dino.maxTorpor || 100) * 0.75;
+    const isMotionLocked = isDead || isSleeping;
 
-    if (distSq > 0.0004) {
-      // Dynamic forward glide bounded by species sprint speed
-      const dist = Math.sqrt(distSq);
-      const maxStep = kinematics.sprintSpeed * delta * METER_SCALE * 1.6;
-      const step = Math.min(dist, maxStep + dist * 0.06);
-      group.position.x += (dx / dist) * step;
-      group.position.z += (dz / dist) * step;
+    // 1. Interpolate the latest simulation snapshot at render frequency.
+    // A slight buffer (5%) absorbs timer jitter without adding perceptible lag.
+    if (!isMotionLocked && !targetPos.equals(lastTargetPos)) {
+      movementStartPos.copy(group.position);
+      movementEndPos.copy(targetPos);
+      lastTargetPos.copy(targetPos);
 
-      // Update target rotation to face movement vector
-      targetRotY = Math.atan2(dx, dz);
+      const distance = Math.hypot(
+        movementEndPos.x - movementStartPos.x,
+        movementEndPos.z - movementStartPos.z
+      );
+      const visualSpeed = Math.max(dino.currentSpeed, kinematics.walkSpeed * 0.25) * METER_SCALE;
+      movementDuration = THREE.MathUtils.clamp((distance / visualSpeed) * 1.05, 0.12, 0.8);
+      movementStartTime = time;
+      hasMovementSegment = distance > 0.0001;
+
+      if (hasMovementSegment) {
+        targetRotY = Math.atan2(
+          movementEndPos.x - movementStartPos.x,
+          movementEndPos.z - movementStartPos.z
+        );
+      }
+    } else if (isMotionLocked) {
+      hasMovementSegment = false;
     }
+
+    const prevX = group.position.x;
+    const prevZ = group.position.z;
+
+    if (hasMovementSegment) {
+      const progress = THREE.MathUtils.clamp(
+        (time - movementStartTime) / Math.max(movementDuration, 0.001),
+        0,
+        1
+      );
+      // Linear interpolation is intentional: constant velocity prevents the
+      // ease-in/ease-out pulse that made every AI update visually noticeable.
+      group.position.x = THREE.MathUtils.lerp(movementStartPos.x, movementEndPos.x, progress);
+      group.position.z = THREE.MathUtils.lerp(movementStartPos.z, movementEndPos.z, progress);
+      if (progress >= 1) hasMovementSegment = false;
+    }
+
+    const movedDistanceSq =
+      (group.position.x - prevX) ** 2 + (group.position.z - prevZ) ** 2;
 
     // 2. Continuous Angular Rotation with Species Turn Rate (Slow for heavy titans, snappy for raptors)
     let diffAngle = (targetRotY - group.rotation.y) % (Math.PI * 2);
@@ -1027,12 +1073,6 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     const isFlyer = config.archetype === 'pterosaur';
     const altitude = isFlyer ? (dino.altitude || 14) + Math.sin(time * 1.5) * 1.2 : 0;
     
-    const isDead = dino.isDead || dino.state === 'dead' || dino.hp <= 0;
-    const isSleeping =
-      dino.isUnconscious ||
-      dino.state === 'sleeping' ||
-      dino.torpor >= (dino.maxTorpor || 100) * 0.75;
-
     if (isDead) {
       // Dead Carcass on Ground (ragdoll collapse)
       rootGroup.rotation.z = -Math.PI / 2.0;
@@ -1076,7 +1116,7 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     group.position.y = groundElev + altitude + kinematics.groundOffset;
 
     // 4. Stride Kinematics Proportionate to Creature Mass & Leg Length
-    const isMoving = distSq > 0.008 || dino.currentSpeed > 0.15;
+    const isMoving = movedDistanceSq > 0.000001 || hasMovementSegment;
     const effectiveSpeed = isMoving ? Math.max(dino.currentSpeed, kinematics.walkSpeed) : 0;
     const strideFrequency = Math.max(0.7, (effectiveSpeed / kinematics.legScale) * 3.2);
     const animTime = time * strideFrequency;

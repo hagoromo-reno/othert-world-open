@@ -421,12 +421,12 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
       // Animate 3D Dinosaurs (Locomotion, Tail Wag, Roar, Wing Flap)
       dinos3DMapRef.current.forEach((dino3D) => {
-        dino3D.animate(time, 0.016, currentBiome);
+        dino3D.animate(time, delta, currentBiome);
       });
 
       // Animate Active Companion (Locomotion, Harvest Stance, Hologram Aura)
       if (companion3DRef.current) {
-        companion3DRef.current.animate(time, 0.016, currentBiome);
+        companion3DRef.current.animate(time, delta, currentBiome);
         if (companionAuraRef.current) {
           const pulse = 1.0 + Math.sin(time * 3.5) * 0.12;
           companionAuraRef.current.scale.set(pulse, pulse, pulse);

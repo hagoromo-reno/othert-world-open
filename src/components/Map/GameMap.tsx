@@ -121,6 +121,7 @@ export const GameMap: React.FC = () => {
     setIsCompanionModalOpen,
     returnToGps,
     hasMovedVirtually,
+    sendCompanionToHarvest,
   } = useGame();
 
 
@@ -178,6 +179,11 @@ export const GameMap: React.FC = () => {
     const markersGroup = L.layerGroup().addTo(map);
     markersGroupRef.current = markersGroup;
     mapInstanceRef.current = map;
+
+    // Trigger map container resize calculation after mount
+    setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
 
     return () => {
       map.remove();
@@ -638,7 +644,7 @@ export const GameMap: React.FC = () => {
             )}
 
             {/* Action Buttons */}
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-col sm:flex-row gap-2">
               <button
                 disabled={!isWithinRange || isGathering}
                 onClick={() => startGathering(selectedMapNode)}
@@ -655,6 +661,25 @@ export const GameMap: React.FC = () => {
                   ? 'Coletar Recurso'
                   : 'Aproxime-se para Coletar'}
               </button>
+
+              {activeCompanion && activeCompanion.isSummoned && (
+                <button
+                  disabled={activeCompanion.currentWeight >= activeCompanion.maxWeight}
+                  onClick={() => {
+                    sendCompanionToHarvest(selectedMapNode);
+                    setSelectedMapNode(null);
+                  }}
+                  className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg transition cursor-pointer ${
+                    activeCompanion.currentWeight >= activeCompanion.maxWeight
+                      ? 'bg-stone-800 text-rose-400 cursor-not-allowed border border-stone-700'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-stone-950 active:scale-95 border border-emerald-400'
+                  }`}
+                  title={`Enviar ${activeCompanion.customName} para colher (Alcance: ${activeCompanion.harvestReachMeters || 14}m)`}
+                >
+                  <span>🦕</span>
+                  <span>Enviar {activeCompanion.customName}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

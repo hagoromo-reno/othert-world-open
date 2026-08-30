@@ -12,7 +12,7 @@ import { InventoryPanel } from './components/Inventory/InventoryPanel';
 import { GrandExchangePanel } from './components/Market/GrandExchangePanel';
 import { DungeonModal } from './components/Dungeon/DungeonModal';
 import { DungeonEntryCard } from './components/Dungeon/DungeonEntryCard';
-import { LevelUpModal } from './components/Modals/LevelUpModal';
+import { OSRSGameChatBox } from './components/Map/OSRSGameChatBox';
 import { CommunityPanel } from './components/CommunityPanel';
 import { ArkDossierModal } from './components/Dinosaur/ArkDossierModal';
 import { DinoInteractionModal } from './components/Dinosaur/DinoInteractionModal';
@@ -54,6 +54,8 @@ const GameContainer: React.FC = () => {
     unloadCompanionInventory,
     feedCompanion,
     renameCompanion,
+    mountCompanion,
+    dismountCompanion,
   } = useGame();
   const [activeTab, setActiveTab] = useState<GameTab>('map');
   const [dismissGpsPrompt, setDismissGpsPrompt] = useState(false);
@@ -189,8 +191,8 @@ const GameContainer: React.FC = () => {
       {/* Overlays & Modals */}
       {selectedDungeon && <DungeonEntryCard />}
       {activeDungeon && <DungeonModal />}
-      <LevelUpModal />
       <RespawnModal />
+      {activeTab === 'map' && <OSRSGameChatBox />}
 
       {/* Dinosaur Interaction & ARK Dossier Modals */}
       <DinoInteractionModal
@@ -221,6 +223,8 @@ const GameContainer: React.FC = () => {
         onRecallToCryopod={recallCompanion}
         onFeedCompanion={feedCompanion}
         onRenameCompanion={renameCompanion}
+        onMountCompanion={mountCompanion}
+        onDismountCompanion={dismountCompanion}
       />
     </div>
 

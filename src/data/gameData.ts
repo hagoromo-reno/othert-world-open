@@ -633,7 +633,37 @@ export const ITEMS_DATABASE: Record<string, GameItem> = {
     stats: { attack: 18, defense: 15, healthMax: 80, staminaMax: 50 },
   },
 
-  // Consumables & Food
+  // Consumables & Food & Taming Items
+  narcotic: {
+    id: 'narcotic',
+    name: 'Narcótico Potente',
+    description: 'Extrato sonífero concentrado. Administre em criaturas inconscientes para aumentar e manter o Torpor elevado!',
+    category: 'consumable',
+    rarity: 'uncommon',
+    icon: 'FlaskConical',
+    value: 25,
+    stackable: true,
+  },
+  narcoberry: {
+    id: 'narcoberry',
+    name: 'Narcofruta Sedativa',
+    description: 'Baga escura colhida em arbustos que induz sonolência e eleva o torpor levemente.',
+    category: 'resource',
+    rarity: 'common',
+    icon: 'Grape',
+    value: 8,
+    stackable: true,
+  },
+  mejoberry: {
+    id: 'mejoberry',
+    name: 'Mejofruta Doce',
+    description: 'Baga avermelhada favorita dos herbívoros da ilha. Excelente para domesticação.',
+    category: 'resource',
+    rarity: 'common',
+    icon: 'Cherry',
+    value: 10,
+    stackable: true,
+  },
   food_cooked_trout: {
     id: 'food_cooked_trout',
     name: 'Truta Grelhada na Brasa',
@@ -681,6 +711,24 @@ export const ITEMS_DATABASE: Record<string, GameItem> = {
 };
 
 export const CRAFTING_RECIPES: CraftingRecipe[] = [
+  // Alchemy
+  {
+    id: 'recipe_craft_narcotic',
+    name: 'Destilar Narcótico Potente',
+    skill: 'alchemy',
+    category: 'Sedativos',
+    levelReq: 1,
+    xpReward: 30,
+    outputItemId: 'narcotic',
+    outputQuantity: 1,
+    craftTimeSec: 2,
+    ingredients: [
+      { itemId: 'narcoberry', quantity: 5 },
+      { itemId: 'raw_meat', quantity: 1 },
+    ],
+    description: 'Destile frutas sedativas com carne para criar um potente extrato sonífero.',
+  },
+
   // Smithing
   {
     id: 'recipe_smelt_bronze',
