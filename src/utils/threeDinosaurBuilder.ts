@@ -14,6 +14,7 @@ export interface Dinosaur3DModel {
   targetRotY: number;
   animate: (time: number, delta: number, biome?: BiomeType) => void;
   updateStats: (dino: LiveDinosaur) => void;
+  rebase: (deltaX: number, deltaZ: number) => void;
   dispose: () => void;
 }
 
@@ -1024,16 +1025,24 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
         movementEndPos.x - movementStartPos.x,
         movementEndPos.z - movementStartPos.z
       );
-      const visualSpeed = Math.max(dino.currentSpeed, kinematics.walkSpeed * 0.25) * METER_SCALE;
-      movementDuration = THREE.MathUtils.clamp((distance / visualSpeed) * 1.05, 0.12, 0.8);
-      movementStartTime = time;
-      hasMovementSegment = distance > 0.0001;
 
-      if (hasMovementSegment) {
-        targetRotY = Math.atan2(
-          movementEndPos.x - movementStartPos.x,
-          movementEndPos.z - movementStartPos.z
-        );
+      if (distance > 3.0) {
+        // Large distance jump (tab was inactive, initial spawn, or coordinate teleport):
+        // Snap immediately to destination to prevent high-speed sprint sliding!
+        group.position.copy(movementEndPos);
+        hasMovementSegment = false;
+      } else {
+        const visualSpeed = Math.max(dino.currentSpeed, kinematics.walkSpeed * 0.25) * METER_SCALE;
+        movementDuration = THREE.MathUtils.clamp((distance / visualSpeed) * 1.05, 0.12, 1.8);
+        movementStartTime = time;
+        hasMovementSegment = distance > 0.0001;
+
+        if (hasMovementSegment) {
+          targetRotY = Math.atan2(
+            movementEndPos.x - movementStartPos.x,
+            movementEndPos.z - movementStartPos.z
+          );
+        }
       }
     } else if (isMotionLocked) {
       hasMovementSegment = false;
@@ -1181,6 +1190,19 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     updateHudCanvas(updatedDino);
   };
 
+  const rebase = (deltaX: number, deltaZ: number) => {
+    group.position.x += deltaX;
+    group.position.z += deltaZ;
+    targetPos.x += deltaX;
+    targetPos.z += deltaZ;
+    lastTargetPos.x += deltaX;
+    lastTargetPos.z += deltaZ;
+    movementStartPos.x += deltaX;
+    movementStartPos.z += deltaZ;
+    movementEndPos.x += deltaX;
+    movementEndPos.z += deltaZ;
+  };
+
   const dispose = () => {
     hudTexture.dispose();
     hudMaterial.dispose();
@@ -1211,6 +1233,7 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     },
     animate,
     updateStats,
+    rebase,
     dispose,
   };
 }

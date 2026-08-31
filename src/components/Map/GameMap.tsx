@@ -122,12 +122,14 @@ export const GameMap: React.FC = () => {
     returnToGps,
     hasMovedVirtually,
     sendCompanionToHarvest,
+    nearbyPlayers,
   } = useGame();
 
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
+  const otherPlayersGroupRef = useRef<L.LayerGroup | null>(null);
   const playerMarkerRef = useRef<L.Marker | null>(null);
   const playerCircleRef = useRef<L.Circle | null>(null);
 
@@ -178,6 +180,8 @@ export const GameMap: React.FC = () => {
 
     const markersGroup = L.layerGroup().addTo(map);
     markersGroupRef.current = markersGroup;
+    const otherPlayersGroup = L.layerGroup().addTo(map);
+    otherPlayersGroupRef.current = otherPlayersGroup;
     mapInstanceRef.current = map;
 
     // Trigger map container resize calculation after mount
@@ -258,6 +262,44 @@ export const GameMap: React.FC = () => {
       playerCircleRef.current.setLatLng([lat, lng]);
     }
   }, [user?.location.lat, user?.location.lng, user?.avatarUrl, user?.displayName, playerCombatLevel]);
+
+  // Render Nearby Online Players with custom animated multiplayer markers
+  useEffect(() => {
+    if (!mapInstanceRef.current || !otherPlayersGroupRef.current) return;
+    otherPlayersGroupRef.current.clearLayers();
+
+    nearbyPlayers.forEach((player) => {
+      const otherPlayerIcon = L.divIcon({
+        className: 'custom-other-player-marker',
+        html: `
+          <div class="relative flex flex-col items-center justify-center select-none -translate-x-1/2 -translate-y-1/2 pointer-events-auto cursor-pointer group">
+            <!-- Overhead Player Nameplate -->
+            <div class="mb-1 flex items-center gap-1 px-2 py-0.5 rounded-full bg-stone-900/95 border-2 border-sky-400 shadow-xl z-20">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+              <span class="text-[9px] font-black text-stone-100 uppercase tracking-tight">
+                ${player.username} • Nvl ${player.combatLevel}
+              </span>
+            </div>
+
+            <!-- Avatar Node & Radar Beacon Wave -->
+            <div class="relative flex items-center justify-center">
+              <div class="absolute w-14 h-14 rounded-full border border-sky-400/50 bg-sky-400/10 animate-ping" style="animation-duration: 3s"></div>
+              <div class="w-9 h-9 rounded-full border-2 border-sky-400 bg-stone-950 shadow-2xl overflow-hidden flex items-center justify-center">
+                <img src="${player.avatarUrl}" class="w-full h-full object-cover" />
+              </div>
+            </div>
+          </div>
+        `,
+        iconSize: [100, 70],
+        iconAnchor: [50, 45],
+      });
+
+      L.marker([player.lat, player.lng], {
+        icon: otherPlayerIcon,
+        zIndexOffset: 8000,
+      }).addTo(otherPlayersGroupRef.current!);
+    });
+  }, [nearbyPlayers]);
 
   // Render Resource Nodes & Dungeon Portals filtered cleanly
   useEffect(() => {

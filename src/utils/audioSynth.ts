@@ -50,6 +50,12 @@ class AudioEngine {
     }
   }
 
+  // UI Button Click
+  public playClick() {
+    if (this.isMuted) return;
+    this.playTone(720, 'triangle', 0.04, 0.08);
+  }
+
   // Level Up (OSRS iconic celebratory ascending brass/chime sequence)
   public playLevelUp() {
     if (this.isMuted) return;

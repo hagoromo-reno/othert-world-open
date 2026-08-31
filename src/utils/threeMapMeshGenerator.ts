@@ -9,6 +9,35 @@ import { BiomeType } from '../types/game';
 
 export const METER_SCALE = 0.38; // 1 meter = 0.38 Three.js scene units
 
+let activeElevationModel: {
+  centerLat: number;
+  centerLng: number;
+  centerElevation: number;
+  samples: NonNullable<MapFeatureSet['elevationSamples']>;
+} | null = null;
+
+export function setActiveElevationModel(
+  features: MapFeatureSet,
+  projectionCenterLat: number = features.centerLat,
+  projectionCenterLng: number = features.centerLng
+): void {
+  const samples = features.elevationSamples || [];
+  if (samples.length === 0) {
+    activeElevationModel = null;
+    return;
+  }
+  const centerSample = [...samples].sort((a, b) =>
+    Math.hypot(a.lat - features.centerLat, a.lng - features.centerLng) -
+    Math.hypot(b.lat - features.centerLat, b.lng - features.centerLng)
+  )[0];
+  activeElevationModel = {
+    centerLat: projectionCenterLat,
+    centerLng: projectionCenterLng,
+    centerElevation: centerSample.elevationMeters,
+    samples,
+  };
+}
+
 // Continuous Topographic Elevation Function for Realistic 3D Terrain Relevo
 export function getTerrainElevationAt(
   x: number,
@@ -27,7 +56,26 @@ export function getTerrainElevationAt(
     multiplier = 0.45; // Gentle coastal plains
   }
 
-  return (h1 + h2 + h3) * multiplier;
+  const proceduralElevation = (h1 + h2 + h3) * multiplier;
+  if (!activeElevationModel) return proceduralElevation;
+
+  const lat = activeElevationModel.centerLat - z / METER_SCALE / 111000;
+  const lng = activeElevationModel.centerLng + x / METER_SCALE /
+    (111320 * Math.max(0.2, Math.cos((activeElevationModel.centerLat * Math.PI) / 180)));
+  const nearest = activeElevationModel.samples
+    .map((sample) => ({
+      sample,
+      distanceSq: Math.max(1e-12, (sample.lat - lat) ** 2 + (sample.lng - lng) ** 2),
+    }))
+    .sort((a, b) => a.distanceSq - b.distanceSq)
+    .slice(0, 4);
+  const totalWeight = nearest.reduce((sum, entry) => sum + 1 / entry.distanceSq, 0);
+  const elevationMeters = nearest.reduce(
+    (sum, entry) => sum + entry.sample.elevationMeters / entry.distanceSq,
+    0
+  ) / totalWeight;
+  const realRelief = (elevationMeters - activeElevationModel.centerElevation) * 0.1;
+  return realRelief + proceduralElevation * 0.3;
 }
 
 // Project GPS (lat, lng) to Three.js Local (x, z) coordinates centered at (centerLat, centerLng)
@@ -656,7 +704,12 @@ function createTerrainPolygonMesh(
     polygon.category === 'forest' ||
     polygon.category === 'grass';
 
+  const isDryTerrain =
+    polygon.category === 'sand' ||
+    polygon.category === 'beach';
+
   const isRockOrMountain =
+    polygon.category === 'rock' ||
     polygon.category === 'urban' ||
     polygon.category === 'residential';
 
@@ -691,8 +744,15 @@ function createTerrainPolygonMesh(
   }
   shapeGeo.computeVertexNormals();
 
+  const terrainColor = isWater
+    ? palette.waterColor
+    : isDryTerrain
+    ? 0xc79a58
+    : polygon.category === 'rock'
+    ? 0x6f6b64
+    : palette.grassColor;
   const material = new THREE.MeshStandardMaterial({
-    color: isWater ? palette.waterColor : palette.grassColor,
+    color: terrainColor,
     roughness: isWater ? 0.1 : 0.88,
     metalness: isWater ? 0.35 : 0.04,
     transparent: isWater,
@@ -714,7 +774,8 @@ function createTerrainPolygonMesh(
 
   // Transpose Green Areas to Dense Trees & Flora
   if (isParkOrForest) {
-    const treeCount = Math.min(14, Math.max(5, Math.floor(pts3D.length * 1.5)));
+    const densityMultiplier = polygon.category === 'forest' ? 2.5 : 1.4;
+    const treeCount = Math.min(28, Math.max(5, Math.floor(pts3D.length * densityMultiplier)));
     for (let k = 0; k < treeCount; k++) {
       const angle = (k / treeCount) * Math.PI * 2 + (k % 3) * 0.4;
       const radius = 5 + (k % 4) * 4.5;
@@ -752,6 +813,7 @@ export function build3DMapTerrain(
   centerLng: number,
   biome: BiomeType = 'primeval_forest'
 ): Map3DMeshGroup {
+  setActiveElevationModel(featureSet, centerLat, centerLng);
   const rootGroup = new THREE.Group();
   rootGroup.name = '3D_MAP_RECONSTRUCTION_ROOT';
 
@@ -763,7 +825,7 @@ export function build3DMapTerrain(
   const decorations: THREE.Object3D[] = [];
 
   // 1. High-Detail Subdivided Topographic Base Ground Mesh (160x160 grid for grand seamless landscapes)
-  const planeSize = Math.max(featureSet.radiusMeters * 5.0, 2400) * METER_SCALE;
+  const planeSize = Math.max(featureSet.radiusMeters * 2.2, 3400) * METER_SCALE;
   const segments = 160;
   const baseGeo = new THREE.PlaneGeometry(planeSize, planeSize, segments, segments);
 

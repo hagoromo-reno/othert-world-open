@@ -5,16 +5,19 @@ import {
   RoadCategory,
   TerrainCategory,
 } from '../types/map3d';
+import { fetchTerrainGeography } from './terrainElevationService';
 import { BiomeType } from '../types/game';
+import { getDistanceMeters } from './gameMath';
 
 // In-memory cache for fetched areas (keyed by rounded lat/lng)
 const mapCache = new Map<string, MapFeatureSet>();
+const mapRequestsInFlight = new Map<string, Promise<MapFeatureSet>>();
 
-function getCacheKey(lat: number, lng: number): string {
+function getCacheKey(lat: number, lng: number, radiusMeters?: number, biome?: BiomeType): string {
   // Round to ~100 meters grid
   const rLat = lat.toFixed(3);
   const rLng = lng.toFixed(3);
-  return `${rLat}_${rLng}`;
+  return `${rLat}_${rLng}_${radiusMeters || 0}_${biome || 'any'}`;
 }
 
 // Map OSM highway tag to RoadCategory & width in meters
@@ -337,13 +340,33 @@ export async function generateRealMapTileCanvas(
 }
 
 // Fetch real OpenStreetMap vector data (roads, water, green spaces) via Overpass API with multi-endpoint failover
-export async function fetchMapFeatures(
+export function fetchMapFeatures(
   centerLat: number,
   centerLng: number,
   radiusMeters: number = 450,
   biome: BiomeType = 'primeval_forest'
 ): Promise<MapFeatureSet> {
-  const cacheKey = getCacheKey(centerLat, centerLng);
+  const requestKey = getCacheKey(centerLat, centerLng, radiusMeters, biome);
+  const pending = mapRequestsInFlight.get(requestKey);
+  if (pending) return pending;
+
+  const request = fetchMapFeaturesInternal(centerLat, centerLng, radiusMeters, biome)
+    .finally(() => {
+      if (mapRequestsInFlight.get(requestKey) === request) {
+        mapRequestsInFlight.delete(requestKey);
+      }
+    });
+  mapRequestsInFlight.set(requestKey, request);
+  return request;
+}
+
+async function fetchMapFeaturesInternal(
+  centerLat: number,
+  centerLng: number,
+  radiusMeters: number,
+  biome: BiomeType
+): Promise<MapFeatureSet> {
+  const cacheKey = getCacheKey(centerLat, centerLng, radiusMeters, biome);
   const cached = mapCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < 1000 * 60 * 20) {
     return cached;
@@ -363,13 +386,13 @@ export async function fetchMapFeatures(
   const bbox = `${minLat},${minLng},${maxLat},${maxLng}`;
 
   // Streamlined Overpass query for maximum speed (< 2s) across all mirrors
-  const overpassQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["natural"~"water|wood|scrub"](${bbox});way["landuse"~"forest|grass|residential"](${bbox});way["leisure"~"park|garden"](${bbox}););out geom;`;
+  const overpassQuery = `[out:json][timeout:10];(way["highway"](${bbox});way["waterway"](${bbox});way["natural"~"water|wood|scrub|sand|desert|beach|bare_rock"](${bbox});way["landuse"~"forest|grass|meadow|residential|quarry"](${bbox});way["leisure"~"park|garden"](${bbox});way["building"](${bbox});node["amenity"](${bbox});node["shop"](${bbox});node["tourism"](${bbox});node["historic"](${bbox}););out geom;`;
 
   let rawData: any = null;
   let fetchedSource: 'osm' | 'procedural' = 'procedural';
 
   // 1. Check client-side memory cache first (instant 0ms response)
-  const cachedFeatureSet = mapCache.get(getCacheKey(centerLat, centerLng));
+  const cachedFeatureSet = mapCache.get(cacheKey);
   if (cachedFeatureSet) {
     console.log(`[OSM Cache] Instant hit from client memory cache for (${centerLat.toFixed(4)}, ${centerLng.toFixed(4)})`);
     return cachedFeatureSet;
@@ -410,6 +433,9 @@ export async function fetchMapFeatures(
   if (!rawData || !Array.isArray(rawData.elements) || rawData.elements.length === 0) {
     console.warn(`[OSM Fallback] Generating local procedural geometry for (${centerLat.toFixed(5)}, ${centerLng.toFixed(5)})`);
     const fallback = generateProceduralMapFeatures(centerLat, centerLng, radiusMeters, biome);
+    const geography = await fetchTerrainGeography(centerLat, centerLng, radiusMeters, fallback);
+    fallback.elevationSamples = geography.samples;
+    fallback.geographicZones = geography.zones;
     mapCache.set(cacheKey, fallback);
     return fallback;
   }
@@ -440,8 +466,21 @@ export async function fetchMapFeatures(
 
       if (elem.type !== 'way' || !elem.geometry || elem.geometry.length < 2) return;
 
-      const points = elem.geometry.map((pt: any) => ({ lat: pt.lat, lng: pt.lon }));
+      const points = elem.geometry
+        .map((pt: any) => ({ lat: Number(pt.lat), lng: Number(pt.lon) }))
+        .filter((point: { lat: number; lng: number }) =>
+          Number.isFinite(point.lat) &&
+          Number.isFinite(point.lng) &&
+          getDistanceMeters(centerLat, centerLng, point.lat, point.lng) <= radiusMeters * 1.65
+        );
+      if (points.length < 2) return;
       const tags = elem.tags || {};
+      const isClosedArea = points.length >= 4 && getDistanceMeters(
+        points[0].lat,
+        points[0].lng,
+        points[points.length - 1].lat,
+        points[points.length - 1].lng
+      ) <= 3;
 
       // 1. Highways / Real Roads
       if (tags.highway) {
@@ -459,6 +498,9 @@ export async function fetchMapFeatures(
 
       // 2. Water Bodies & Waterways
       else if (tags.natural === 'water' || tags.water || tags.waterway) {
+        // Open waterways are lines, not polygons. Closing them here generated
+        // enormous triangular surfaces and broken outlines in the 3D scene.
+        if (!isClosedArea) return;
         let cat: TerrainCategory = 'water';
         if (tags.waterway === 'river' || tags.waterway === 'stream' || tags.waterway === 'canal') {
           cat = 'river';
@@ -475,7 +517,25 @@ export async function fetchMapFeatures(
         });
       }
 
-      // 3. Parks, Forests & Green spaces
+      // 3. Deserts, dunes, beaches and exposed rocky terrain
+      else if (
+        tags.natural === 'sand' ||
+        tags.natural === 'desert' ||
+        tags.natural === 'beach' ||
+        tags.natural === 'bare_rock' ||
+        tags.landuse === 'quarry'
+      ) {
+        if (!isClosedArea) return;
+        terrains.push({
+          id: `osm_dry_${elem.id}`,
+          name: tags.name || undefined,
+          category: tags.natural === 'bare_rock' || tags.landuse === 'quarry' ? 'rock' : tags.natural === 'beach' ? 'beach' : 'sand',
+          points,
+          elevation: 0.04,
+        });
+      }
+
+      // 4. Parks, Forests & Green spaces
       else if (
         tags.leisure === 'park' ||
         tags.leisure === 'garden' ||
@@ -485,6 +545,7 @@ export async function fetchMapFeatures(
         tags.natural === 'wood' ||
         tags.natural === 'scrub'
       ) {
+        if (!isClosedArea) return;
         const isForest = tags.landuse === 'forest' || tags.natural === 'wood';
         terrains.push({
           id: `osm_green_${elem.id}`,
@@ -495,8 +556,9 @@ export async function fetchMapFeatures(
         });
       }
 
-      // 4. Real Buildings
+      // 5. Real Buildings
       else if (tags.building && points.length >= 3) {
+        if (!isClosedArea) return;
         let height = 5.5;
         if (tags['building:levels']) {
           height = Math.max(3.8, parseInt(tags['building:levels']) * 3.2);
@@ -512,6 +574,20 @@ export async function fetchMapFeatures(
       }
     });
   }
+
+  // Bound main-thread reconstruction cost for large prefetched regions. Keep
+  // the closest geometry, which is what can actually become visible first.
+  const distanceToFeature = (feature: { points: Array<{ lat: number; lng: number }> }) =>
+    feature.points.reduce(
+      (minimum, point) => Math.min(minimum, getDistanceMeters(centerLat, centerLng, point.lat, point.lng)),
+      Number.POSITIVE_INFINITY
+    );
+  roads.sort((a, b) => distanceToFeature(a) - distanceToFeature(b));
+  terrains.sort((a, b) => distanceToFeature(a) - distanceToFeature(b));
+  buildings.sort((a, b) => distanceToFeature(a) - distanceToFeature(b));
+  if (roads.length > 220) roads.splice(220);
+  if (terrains.length > 70) terrains.splice(70);
+  if (buildings.length > 140) buildings.splice(140);
 
   // If no roads found from Overpass, generate accurate local grid aligned with GPS coordinates
   if (roads.length === 0) {
@@ -537,6 +613,10 @@ export async function fetchMapFeatures(
     timestamp: Date.now(),
     dominantTerrain: terrains.length > 0 ? terrains[0].category : 'grass',
   };
+
+  const geography = await fetchTerrainGeography(centerLat, centerLng, radiusMeters, featureSet);
+  featureSet.elevationSamples = geography.samples;
+  featureSet.geographicZones = geography.zones;
 
   mapCache.set(cacheKey, featureSet);
   return featureSet;

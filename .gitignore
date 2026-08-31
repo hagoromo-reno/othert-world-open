@@ -2,6 +2,11 @@ node_modules/
 build/
 dist/
 coverage/
+data/player-positions.json
+data/player-positions.json.tmp
+data/users.json
+data/world-cells.json
+data/world-cells.json.tmp
 .DS_Store
 *.log
 .env*

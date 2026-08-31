@@ -61,6 +61,34 @@ function getConstructionPieceDimensions(pieceType: ConstructionPieceType, rotati
   return { x: size * 0.96, y: size * 0.96, z: size * 0.96 };
 }
 
+function create3DPlayerNameplate(name: string, level: number): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    if (ctx.roundRect) ctx.roundRect(8, 8, 240, 48, 12);
+    else ctx.rect(8, 8, 240, 48);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.stroke();
+
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${name} [Nv.${level}]`, 128, 32);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(3.6, 0.9, 1);
+  sprite.position.set(0, 3.2, 0);
+  return sprite;
+}
+
 export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   onOpenCustomizer,
   onSwitchToMap,
@@ -92,6 +120,12 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     clearOwnConstruction,
     isPlayerSheltered,
     showToast,
+    nearbyPlayers,
+    selectedPlayer,
+    selectPlayer,
+    duelSession,
+    attackInDuel,
+    forfeitDuel,
   } = useGame();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -100,6 +134,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const player3DRef = useRef<Character3DModel | null>(null);
+  const otherPlayers3DMapRef = useRef<Map<string, { model: Character3DModel; targetX: number; targetZ: number; targetHeading: number; currentHeading: number; isMoving?: boolean; nameSprite: THREE.Sprite }>>(new Map());
   const nodes3DMapRef = useRef<Map<string, Node3DObject>>(new Map());
   const dungeons3DMapRef = useRef<Map<string, Dungeon3DObject>>(new Map());
   const dinos3DMapRef = useRef<Map<string, Dinosaur3DModel>>(new Map());
@@ -143,6 +178,9 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const centerStartTargetRef = useRef<THREE.Vector3>(new THREE.Vector3());
   const centerDestCamPosRef = useRef<THREE.Vector3>(new THREE.Vector3());
   const centerDestTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1.2, 0));
+
+  const userRef = useRef(user);
+  userRef.current = user;
 
   // Map Anchor Coordinate System (objects are fixed to map, player moves across coordinates)
   const worldAnchorRef = useRef<{ lat: number; lng: number }>({
@@ -568,6 +606,30 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         controls.target.y = camGroundElev + 0.8;
       }
 
+      // Animate 3D Other Players (Multiplayer Locomotion & Heading)
+      otherPlayers3DMapRef.current.forEach((entry) => {
+        const pRoot = entry.model.root;
+        const prevX = pRoot.position.x;
+        const prevZ = pRoot.position.z;
+        pRoot.position.x = THREE.MathUtils.lerp(pRoot.position.x, entry.targetX, 0.22);
+        pRoot.position.z = THREE.MathUtils.lerp(pRoot.position.z, entry.targetZ, 0.22);
+        const y = getTerrainElevationAt(pRoot.position.x, pRoot.position.z, currentBiome);
+        pRoot.position.y = y;
+
+        // Keep overhead nameplate centered
+        entry.nameSprite.position.set(pRoot.position.x, y + 3.2, pRoot.position.z);
+
+        const walkDelta = Math.hypot(pRoot.position.x - prevX, pRoot.position.z - prevZ);
+        const isWalking = walkDelta > 0.002 || Boolean(entry.isMoving);
+        entry.model.animate(delta, isWalking, false);
+
+        let diff = (entry.targetHeading - entry.currentHeading) % (Math.PI * 2);
+        if (diff > Math.PI) diff -= Math.PI * 2;
+        if (diff < -Math.PI) diff += Math.PI * 2;
+        entry.currentHeading += diff * 0.22;
+        pRoot.rotation.y = entry.currentHeading;
+      });
+
       // Animate 3D Reconstructed Map (Water Ripples, Plant Sway)
       if (map3DMeshRef.current) {
         map3DMeshRef.current.animate(time);
@@ -624,15 +686,40 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
       rendererRef.current.setSize(w, h);
     };
 
+    // Reset frame timestamp and snap objects when returning from inactive background tab
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        lastTime = performance.now();
+        if (player3DRef.current) {
+          player3DRef.current.root.position.x = playerTargetWorldPosRef.current.x;
+          player3DRef.current.root.position.z = playerTargetWorldPosRef.current.z;
+        }
+        otherPlayers3DMapRef.current.forEach((entry) => {
+          entry.model.root.position.x = entry.targetX;
+          entry.model.root.position.z = entry.targetZ;
+        });
+        dinos3DMapRef.current.forEach((dino3D) => {
+          dino3D.group.position.copy(dino3D.targetPos);
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     window.addEventListener('resize', handleResize);
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('resize', handleResize);
       controls.dispose();
       if (map3DMeshRef.current) {
         map3DMeshRef.current.dispose();
       }
+      otherPlayers3DMapRef.current.forEach((entry) => {
+        scene.remove(entry.model.root);
+        scene.remove(entry.nameSprite);
+      });
+      otherPlayers3DMapRef.current.clear();
       renderer.dispose();
       scene.clear();
     };
@@ -709,8 +796,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         lng
       );
 
-      // Smooth streaming: rebuild if moved > 80m or initial/force reload
-      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 80) {
+      // Reconstruct map only on large movement (> 350m) or initial/force reload
+      if (!force && lastMapFetchCoordRef.current.lat !== 0 && distMoved < 350) {
         return;
       }
 
@@ -734,11 +821,47 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         syncWorldFeatures(features);
         setFeatureSet(features);
 
-        // ALWAYS center coordinate projection around the exact features anchor coordinates (features.centerLat, features.centerLng)
-        // to prevent any drifting, shifting, or warp misalignment when player moves relative to the cache grid!
+        const previousAnchor = { ...worldAnchorRef.current };
         const anchorLat = features.centerLat;
         const anchorLng = features.centerLng;
         worldAnchorRef.current = { lat: anchorLat, lng: anchorLng };
+
+        // Seamless origin rebasing: use live userRef so updating anchor does NOT cause character rubberbanding or rollback!
+        const currentUser = userRef.current;
+        if (
+          currentUser &&
+          previousAnchor.lat !== 0 &&
+          previousAnchor.lng !== 0 &&
+          (previousAnchor.lat !== anchorLat || previousAnchor.lng !== anchorLng) &&
+          player3DRef.current &&
+          cameraRef.current &&
+          controlsRef.current
+        ) {
+          const rad = Math.PI / 180;
+          const oldX = (currentUser.location.lng - previousAnchor.lng) * 111320 * Math.cos(previousAnchor.lat * rad) * METER_SCALE;
+          const oldZ = -(currentUser.location.lat - previousAnchor.lat) * 111000 * METER_SCALE;
+          const newX = (currentUser.location.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad) * METER_SCALE;
+          const newZ = -(currentUser.location.lat - anchorLat) * 111000 * METER_SCALE;
+          const dx = newX - oldX;
+          const dz = newZ - oldZ;
+
+          player3DRef.current.root.position.x += dx;
+          player3DRef.current.root.position.z += dz;
+          playerTargetWorldPosRef.current.x = newX;
+          playerTargetWorldPosRef.current.z = newZ;
+          cameraRef.current.position.x += dx;
+          cameraRef.current.position.z += dz;
+          controlsRef.current.target.x += dx;
+          controlsRef.current.target.z += dz;
+
+          // Rebase all 3D dinosaurs so their visual positions do not jump when map anchor shifts
+          dinos3DMapRef.current.forEach((dino3D) => {
+            dino3D.rebase(dx, dz);
+          });
+          if (companion3DRef.current) {
+            companion3DRef.current.rebase(dx, dz);
+          }
+        }
 
         // Build stylized 3D Meshes for Terrain, Extruded Buildings, Roads, Water & Foliage
         if (sceneRef.current) {
@@ -1324,6 +1447,31 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         }
       }
     }
+
+    // Check hit on Other Online Players
+    const otherPlayerRoots: THREE.Object3D[] = [];
+    const rootToPlayerId = new Map<THREE.Object3D, string>();
+    otherPlayers3DMapRef.current.forEach((entry, pId) => {
+      otherPlayerRoots.push(entry.model.root);
+      rootToPlayerId.set(entry.model.root, pId);
+    });
+
+    const otherPlayerIntersects = raycaster.intersectObjects(otherPlayerRoots, true);
+    if (otherPlayerIntersects.length > 0) {
+      const hitObj = otherPlayerIntersects[0].object;
+      let curr: THREE.Object3D | null = hitObj;
+      while (curr && !rootToPlayerId.has(curr) && curr.parent) {
+        curr = curr.parent;
+      }
+      if (curr && rootToPlayerId.has(curr)) {
+        const hitId = rootToPlayerId.get(curr);
+        const target = nearbyPlayers.find((p) => p.playerId === hitId);
+        if (target) {
+          selectPlayer(target);
+          return;
+        }
+      }
+    }
   };
 
   const selectedDistance = selectedNode && user
@@ -1334,6 +1482,64 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const lastOwnBlock = user
     ? [...constructionBlocks].reverse().find((block) => block.ownerId === user.uid)
     : undefined;
+
+  
+  // Synchronize 3D Other Players in Real-Time Proximity
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || !user) return;
+
+    const currentMap = otherPlayers3DMapRef.current;
+    const activePlayerIds = new Set(nearbyPlayers.map((p) => p.playerId));
+
+    // Remove left or disconnected players
+    currentMap.forEach((entry, playerId) => {
+      if (!activePlayerIds.has(playerId)) {
+        scene.remove(entry.model.root);
+        scene.remove(entry.nameSprite);
+        currentMap.delete(playerId);
+      }
+    });
+
+    // Add or update position/heading of nearby players
+    nearbyPlayers.forEach((player) => {
+      const anchorLat = worldAnchorRef.current.lat || user.location.lat;
+      const anchorLng = worldAnchorRef.current.lng || user.location.lng;
+      const rad = Math.PI / 180;
+      const targetX = (player.lng - anchorLng) * 111320 * Math.cos(anchorLat * rad) * METER_SCALE;
+      const targetZ = -(player.lat - anchorLat) * 111000 * METER_SCALE;
+
+      let entry = currentMap.get(player.playerId);
+      if (!entry) {
+        const appearance = player.appearance || DEFAULT_CHARACTER_APPEARANCE;
+        const model = build3DCharacter(appearance);
+        model.root.scale.set(2.2, 2.2, 2.2);
+        const y = getTerrainElevationAt(targetX, targetZ, currentBiome);
+        model.root.position.set(targetX, y, targetZ);
+        scene.add(model.root);
+
+        const nameSprite = create3DPlayerNameplate(player.username, player.combatLevel);
+        nameSprite.position.set(targetX, y + 3.2, targetZ);
+        scene.add(nameSprite);
+
+        entry = {
+          model,
+          targetX,
+          targetZ,
+          targetHeading: player.heading || 0,
+          currentHeading: player.heading || 0,
+          isMoving: player.isMoving,
+          nameSprite,
+        };
+        currentMap.set(player.playerId, entry);
+      } else {
+        entry.targetX = targetX;
+        entry.targetZ = targetZ;
+        entry.targetHeading = player.heading || 0;
+        entry.isMoving = player.isMoving;
+      }
+    });
+  }, [nearbyPlayers, user?.location.lat, user?.location.lng, currentBiome]);
 
   return (
     <div className="relative w-full h-full min-h-[500px] overflow-hidden bg-stone-950 select-none">
@@ -1662,6 +1868,65 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
                   Aproxime-se a menos de 75m caminhando ou pelo D-Pad!
                 </p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active PvP Duel Overlay Banner */}
+      {duelSession && duelSession.status === 'active' && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 w-[92vw] max-w-md pointer-events-auto">
+          <div className="bg-stone-950/95 border-2 border-red-600/90 rounded-2xl p-3 shadow-2xl backdrop-blur-md text-stone-100 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-red-900/60 pb-1.5 mb-2">
+              <span className="text-xs font-black uppercase tracking-wider text-red-400 flex items-center gap-1.5">
+                <span className="animate-pulse">⚔️</span> Duelo PvP em Andamento
+              </span>
+              <span className="text-[10px] text-stone-400 font-mono">Vs. {duelSession.targetUsername}</span>
+            </div>
+
+            {/* Health Bars */}
+            <div className="space-y-1.5 text-xs">
+              <div>
+                <div className="flex justify-between text-[11px] mb-0.5 font-bold">
+                  <span className="text-emerald-400">Você ({duelSession.myHp} HP)</span>
+                  <span className="text-stone-400">{Math.round((duelSession.myHp / (duelSession.myMaxHp || 100)) * 100)}%</span>
+                </div>
+                <div className="w-full h-2 bg-stone-900 rounded-full overflow-hidden border border-stone-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-600 to-green-400 transition-all duration-300"
+                    style={{ width: `${Math.max(0, Math.min(100, (duelSession.myHp / (duelSession.myMaxHp || 100)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] mb-0.5 font-bold">
+                  <span className="text-red-400">{duelSession.targetUsername} ({duelSession.opponentHp} HP)</span>
+                  <span className="text-stone-400">{Math.round((duelSession.opponentHp / (duelSession.opponentMaxHp || 100)) * 100)}%</span>
+                </div>
+                <div className="w-full h-2 bg-stone-900 rounded-full overflow-hidden border border-stone-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-red-600 to-rose-400 transition-all duration-300"
+                    style={{ width: `${Math.max(0, Math.min(100, (duelSession.opponentHp / (duelSession.opponentMaxHp || 100)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Duel Actions */}
+            <div className="mt-3 flex gap-2">
+              <button
+                onClick={attackInDuel}
+                className="flex-1 py-2 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white font-bold text-xs rounded-xl shadow-lg transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                ⚔️ Desferir Golpe
+              </button>
+              <button
+                onClick={forfeitDuel}
+                className="px-3 py-2 bg-stone-800 hover:bg-stone-700 text-stone-300 font-bold text-xs rounded-xl transition cursor-pointer"
+              >
+                Desistir
+              </button>
             </div>
           </div>
         </div>

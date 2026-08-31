@@ -4,7 +4,10 @@ import { useGame } from '../../context/GameContext';
 
 export const VirtualJoystick: React.FC = () => {
   const { movePlayerByDelta, isJoystickEnabled, activeCompanion, dismountCompanion } = useGame();
-  const [speedMultiplier, setSpeedMultiplier] = useState<number>(4); // Base = 4 (Walk), Sprint = 10 (Run)
+  const [speedMultiplier, setSpeedMultiplier] = useState<number>(() =>
+    localStorage.getItem('aethelgard_movement_speed') === '10' ? 10 : 4
+  );
+  const [isShiftSprinting, setIsShiftSprinting] = useState(false);
   const [activeDirection, setActiveDirection] = useState<string | null>(null);
   const [isMinimized, setIsMinimized] = useState<boolean>(false);
 
@@ -26,7 +29,7 @@ export const VirtualJoystick: React.FC = () => {
       ? (activeCompanion.rideSpeedMultiplier || 1.8)
       : 1.0;
 
-    const mult = speedMultiplier * mountBonus;
+    const mult = (isShiftSprinting ? 10 : speedMultiplier) * mountBonus;
     const step = baseStepPer50ms * mult;
 
     const keys = keysPressedRef.current;
@@ -52,7 +55,11 @@ export const VirtualJoystick: React.FC = () => {
       }
       movePlayerByDelta(dLat, dLng);
     }
-  }, [speedMultiplier, activeDirection, activeCompanion?.isMounted, activeCompanion?.rideSpeedMultiplier, movePlayerByDelta]);
+  }, [speedMultiplier, isShiftSprinting, activeDirection, activeCompanion?.isMounted, activeCompanion?.rideSpeedMultiplier, movePlayerByDelta]);
+
+  useEffect(() => {
+    localStorage.setItem('aethelgard_movement_speed', String(speedMultiplier));
+  }, [speedMultiplier]);
 
   // Tick interval when moving
   useEffect(() => {
@@ -85,9 +92,7 @@ export const VirtualJoystick: React.FC = () => {
         keysPressedRef.current.add(e.code);
         setActiveDirection(e.code);
       }
-      if (e.shiftKey) {
-        setSpeedMultiplier(10);
-      }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') setIsShiftSprinting(true);
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -95,9 +100,7 @@ export const VirtualJoystick: React.FC = () => {
       if (keysPressedRef.current.size === 0) {
         setActiveDirection(null);
       }
-      if (!e.shiftKey && speedMultiplier > 4) {
-        setSpeedMultiplier(4);
-      }
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') setIsShiftSprinting(false);
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -106,7 +109,7 @@ export const VirtualJoystick: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [speedMultiplier]);
+  }, []);
 
   const startMoving = (dir: 'N' | 'S' | 'E' | 'W') => {
     setActiveDirection(dir);
@@ -152,14 +155,14 @@ export const VirtualJoystick: React.FC = () => {
             <button
               onClick={() => setSpeedMultiplier((prev) => (prev === 4 ? 10 : 4))}
               className={`text-[9px] font-black px-1.5 py-0.2 rounded-full flex items-center gap-0.5 transition cursor-pointer ${
-                speedMultiplier > 4
+                (isShiftSprinting || speedMultiplier > 4)
                   ? 'bg-amber-500 text-stone-950 font-bold'
                   : 'text-stone-400 hover:text-stone-200'
               }`}
               title="Alternar Velocidade (4x / 10x)"
             >
               <Zap className="w-2.5 h-2.5 text-amber-400" />
-              <span>{speedMultiplier > 4 ? '10x' : '4x'}</span>
+              <span>{isShiftSprinting || speedMultiplier > 4 ? '10x' : '4x'}</span>
             </button>
           )}
 

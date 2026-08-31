@@ -288,3 +288,55 @@ export interface ConstructionBlock {
   rotation?: 0 | 90;
   placedAt: number;
 }
+
+export interface OnlinePlayer {
+  playerId: string;
+  username: string;
+  email?: string;
+  avatarUrl: string;
+  combatLevel: number;
+  lat: number;
+  lng: number;
+  heading: number;
+  appearance?: CharacterAppearance;
+  updatedAt: number;
+  isMoving?: boolean;
+  inDuelWith?: string;
+  duelHp?: number;
+  duelMaxHp?: number;
+}
+
+export interface DuelSession {
+  targetPlayerId: string;
+  targetUsername: string;
+  status: 'pending_outgoing' | 'pending_incoming' | 'active' | 'finished';
+  myHp: number;
+  myMaxHp: number;
+  opponentHp: number;
+  opponentMaxHp: number;
+  startedAt?: number;
+  winnerId?: string;
+}
+
+export interface TradeSession {
+  targetPlayerId: string;
+  targetUsername: string;
+  status: 'pending_incoming' | 'pending_outgoing' | 'active' | 'completed' | 'cancelled';
+  myItems: InventorySlot[];
+  myGold: number;
+  myConfirmed: boolean;
+  opponentItems: InventorySlot[];
+  opponentGold: number;
+  opponentConfirmed: boolean;
+}
+
+export interface PartyMember {
+  playerId: string;
+  username: string;
+  avatarUrl: string;
+  combatLevel: number;
+  lat: number;
+  lng: number;
+  isLeader: boolean;
+}
+

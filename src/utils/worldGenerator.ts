@@ -1,6 +1,7 @@
 import { DUNGEONS_DATABASE } from '../data/gameData';
 import { BiomeType, Dungeon, ItemRarity, ResourceNode } from '../types/game';
 import { getBiomeAtLocation, getDistanceMeters } from './gameMath';
+import { geoToWorldMeters, worldMetersToGeo } from './worldGrid';
 
 // Seeded hash for reproducible yet dynamic distribution
 function hashCoords(lat: number, lng: number, salt: number): number {
@@ -72,22 +73,25 @@ export function generateLocalWorldNodes(
     return minDist <= maxDistMeters ? closest : null;
   };
 
-  // Coordinate offset approximations
-  const latOffsetStep = 0.00075; // ~83 meters grid
-  const lngOffsetStep = 0.00075 / Math.cos((centerLat * Math.PI) / 180 || 1);
-  const gridSteps = Math.ceil(radiusMeters / 83);
-
-  // Round to grid to maintain structural stability while walking
-  const baseLat = Math.round(centerLat / latOffsetStep) * latOffsetStep;
-  const baseLng = Math.round(centerLng / lngOffsetStep) * lngOffsetStep;
+  // Global metric cells keep resources at the same coordinates regardless of
+  // which direction the player approached them from.
+  const resourceCellMeters = 83;
+  const centerWorld = geoToWorldMeters(centerLat, centerLng);
+  const centerCellX = Math.floor(centerWorld.x / resourceCellMeters);
+  const centerCellY = Math.floor(centerWorld.y / resourceCellMeters);
+  const gridSteps = Math.ceil(radiusMeters / resourceCellMeters) + 1;
 
   for (let dy = -gridSteps; dy <= gridSteps; dy++) {
     for (let dx = -gridSteps; dx <= gridSteps; dx++) {
-      const distFromCenterMeters = Math.sqrt(Math.pow(dy * 83, 2) + Math.pow(dx * 83, 2));
-      if (distFromCenterMeters > radiusMeters) continue;
-
-      const cellLat = baseLat + dy * latOffsetStep;
-      const cellLng = baseLng + dx * lngOffsetStep;
+      const cellX = centerCellX + dx;
+      const cellY = centerCellY + dy;
+      const cellCenter = worldMetersToGeo(
+        (cellX + 0.5) * resourceCellMeters,
+        (cellY + 0.5) * resourceCellMeters
+      );
+      const cellLat = cellCenter.lat;
+      const cellLng = cellCenter.lng;
+      if (getDistanceMeters(centerLat, centerLng, cellLat, cellLng) > radiusMeters) continue;
       const cellBiome = getBiomeAtLocation(cellLat, cellLng);
 
       const cellSeed = hashCoords(cellLat, cellLng, 77);
@@ -104,7 +108,7 @@ export function generateLocalWorldNodes(
       let nodeLng = cellLng + jitterX;
 
       const typeRoll = (cellSeed >> 2) % 100;
-      const nodeId = `node_${cellLat.toFixed(5)}_${cellLng.toFixed(5)}`;
+      const nodeId = `node_${cellX}_${cellY}`;
 
       // ALGORITMO INTELIGENTE DE DETERMINAÇÃO DE ZONAS
       // 1. Verificar se é uma "Floresta Densa" (woodlands)
@@ -508,24 +512,60 @@ export function generateLocalWorldNodes(
 
   // Dynamic Fallback Dungeons in case OSM didn't provide POIs
   if (dungeons.length === 0) {
-    const defaultDungOffsets = [
-      { latOffset: 0.0018, lngOffset: 0.0012, name: 'Mercado Central da Guilda Solar', type: 'marketplace', rating: 4.8 },
-      { latOffset: -0.0022, lngOffset: -0.0016, name: 'Taverna Secreta do Dragão Manso', type: 'pub', rating: 4.5 },
-      { latOffset: 0.0014, lngOffset: -0.0024, name: 'Farmácia Alquímica de Éter', type: 'pharmacy', rating: 3.9 },
+    const dungeonCellMeters = 520;
+    const dungeonCenterWorld = geoToWorldMeters(centerLat, centerLng);
+    const dungeonCenterX = Math.floor(dungeonCenterWorld.x / dungeonCellMeters);
+    const dungeonCenterY = Math.floor(dungeonCenterWorld.y / dungeonCellMeters);
+    const templates = [
+      { name: 'Mercado Central da Guilda Solar', type: 'marketplace' },
+      { name: 'Taverna Secreta do Dragão Manso', type: 'pub' },
+      { name: 'Farmácia Alquímica de Éter', type: 'pharmacy' },
+      { name: 'Fortaleza dos Exploradores', type: 'historic' },
     ];
+    const defaultDungOffsets: Array<{
+      id: string; lat: number; lng: number; name: string; type: string; rating: number; distance: number;
+    }> = [];
 
-    defaultDungOffsets.forEach((off, idx) => {
+    for (let dy = -2; dy <= 2; dy += 1) {
+      for (let dx = -2; dx <= 2; dx += 1) {
+        const cellX = dungeonCenterX + dx;
+        const cellY = dungeonCenterY + dy;
+        const seed = hashCoords(cellY, cellX, 991);
+        if (seed % 100 >= 42) continue;
+        const jitterX = ((seed % 101) / 100 - 0.5) * dungeonCellMeters * 0.38;
+        const jitterY = (((seed >> 7) % 101) / 100 - 0.5) * dungeonCellMeters * 0.38;
+        const position = worldMetersToGeo(
+          (cellX + 0.5) * dungeonCellMeters + jitterX,
+          (cellY + 0.5) * dungeonCellMeters + jitterY
+        );
+        const distance = getDistanceMeters(centerLat, centerLng, position.lat, position.lng);
+        if (distance > radiusMeters * 2.4) continue;
+        const template = templates[seed % templates.length];
+        defaultDungOffsets.push({
+          id: `${cellX}_${cellY}`,
+          lat: position.lat,
+          lng: position.lng,
+          name: template.name,
+          type: template.type,
+          rating: Math.min(5, 3.6 + (seed % 14) / 10),
+          distance,
+        });
+      }
+    }
+
+    defaultDungOffsets.sort((a, b) => a.distance - b.distance);
+    defaultDungOffsets.slice(0, 6).forEach((off) => {
       const minLevel = off.rating >= 4.7 ? 25 : off.rating >= 4.4 ? 12 : 5;
       const recommendedGear = minLevel >= 25 ? 'Armas de Obsidiana e Elixires' : 'Corte de Ferro e Couro';
 
       const dungeon: Dungeon = {
-        id: `dung_fallback_${idx}`,
+        id: `dung_fallback_${off.id}`,
         name: `${off.rating >= 4.7 ? 'Grande Guilda' : 'Posto'} : ${off.name}`,
         description: `Masmorra comercial registrada de ${off.type.toUpperCase()} protegida pela guilda local. Derrote o chefe para habilitar trocas de mercadores. Avaliação comercial: ⭐${off.rating}`,
         biome: currentBiome,
         minLevel,
-        lat: centerLat + off.latOffset,
-        lng: centerLng + off.lngOffset,
+        lat: off.lat,
+        lng: off.lng,
         roomsCount: 3,
         reputationAward: off.rating >= 4.7 ? 300 : 150,
         recommendedGear,
@@ -537,7 +577,7 @@ export function generateLocalWorldNodes(
           { itemId: 'wood_oak', name: 'Carvalho Primordial Seco', price: 8, stock: 20, category: 'wood' },
         ],
         boss: {
-          id: `boss_fallback_${idx}`,
+          id: `boss_fallback_${off.id}`,
           name: `Diretor de Finanças ${off.name.split(' ')[0]}`,
           title: `Fiscal da Guilda ${off.type.toUpperCase()}`,
           level: minLevel + 4,

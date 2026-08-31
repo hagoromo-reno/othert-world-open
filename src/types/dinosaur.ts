@@ -20,7 +20,10 @@ export type DinoHabitat =
   | 'swamp'
   | 'tundra'
   | 'beach'
+  | 'desert'
   | 'sky';
+
+export type DinosaurLifeStage = 'adult' | 'mature' | 'veteran' | 'elder';
 
 export type DinoArchetype =
   | 'theropod_large'    // T-Rex, Giga, Spino, Carno, Allo
@@ -149,6 +152,12 @@ export interface LiveDinosaur {
   lastRoarTime: number;
   lastAttackTime: number;
   spawnTime: number;
+  birthLevel?: number;
+  serverBornAt?: number;
+  lastLevelUpAt?: number;
+  maxLevelReachedAt?: number;
+  recycleAt?: number;
+  lifeStage?: DinosaurLifeStage;
   
   // Taming System (ARK Style: Food Inventory, Hunger & Torpor Decay)
   isTamed: boolean;

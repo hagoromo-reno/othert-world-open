@@ -1,9 +1,30 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
+import { createServer } from 'http';
 import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  registerUser,
+  loginUser,
+  getUserByToken,
+  updateUserProfile,
+  logoutToken,
+} from './src/server/auth';
+import { extractClientIp, resolveLocationFromIp } from './src/server/geoService';
+import {
+  getCellsAroundLocation,
+  harvestCellNode,
+  damageCellDino,
+  updateCellDino,
+  removeCellDino,
+  tickActiveSpatialCells,
+} from './src/server/spatialWorldEngine';
 
 const app = express();
-const PORT = 3695;
+const PORT = Number(process.env.PORT) || 3695;
+const ecosystemStartedAt = Date.now();
+const ecosystemEpoch = `ecosystem_${ecosystemStartedAt}_${Math.random().toString(36).slice(2, 8)}`;
 
 // Middleware to parse JSON and URL-encoded bodies
 app.use(express.json());
@@ -12,6 +33,551 @@ app.use(express.urlencoded({ extended: true }));
 // Server-side in-memory cache for Overpass queries to guarantee instant sub-millisecond responses
 const overpassCache = new Map<string, { data: any; timestamp: number }>();
 const CACHE_TTL = 1000 * 60 * 30; // 30 minutes cache life
+const elevationCache = new Map<string, { elevations: number[]; timestamp: number }>();
+const ELEVATION_CACHE_TTL = 1000 * 60 * 60 * 24;
+
+interface ServerPlayerPosition {
+  playerId: string;
+  username: string;
+  avatarUrl: string;
+  combatLevel: number;
+  appearance?: any;
+  lat: number;
+  lng: number;
+  heading: number;
+  lastSequence: number;
+  updatedAt: number;
+}
+
+interface ClientState {
+  playerId: string;
+  lastSequence: number;
+  lastWorldCellLat: number;
+  lastWorldCellLng: number;
+}
+
+const realtimePlayerPositions = new Map<string, ServerPlayerPosition>();
+const realtimeClients = new Map<WebSocket, ClientState>();
+const playerPositionStorePath = process.env.PLAYER_POSITION_STORE_PATH
+  ? path.resolve(process.env.PLAYER_POSITION_STORE_PATH)
+  : path.join(process.cwd(), 'data', 'player-positions.json');
+const playerPositionStoreDirectory = path.dirname(playerPositionStorePath);
+let playerPositionPersistTimer: NodeJS.Timeout | null = null;
+
+function loadPersistedPlayerPositions() {
+  try {
+    if (!fs.existsSync(playerPositionStorePath)) return;
+    const saved = JSON.parse(fs.readFileSync(playerPositionStorePath, 'utf8')) as ServerPlayerPosition[];
+    saved.forEach((position) => {
+      if (position.playerId && isValidCoordinate(position.lat, position.lng)) {
+        realtimePlayerPositions.set(position.playerId, position);
+      }
+    });
+    console.log(`[Realtime] Restored ${realtimePlayerPositions.size} authoritative player positions.`);
+  } catch (error) {
+    console.warn('[Realtime] Could not restore player position store:', error);
+  }
+}
+
+function persistPlayerPositionsNow() {
+  try {
+    fs.mkdirSync(playerPositionStoreDirectory, { recursive: true });
+    const temporaryPath = `${playerPositionStorePath}.tmp`;
+    fs.writeFileSync(temporaryPath, JSON.stringify(Array.from(realtimePlayerPositions.values())), 'utf8');
+    fs.renameSync(temporaryPath, playerPositionStorePath);
+  } catch (error) {
+    console.warn('[Realtime] Could not persist player positions:', error);
+  }
+}
+
+function schedulePlayerPositionPersistence() {
+  if (playerPositionPersistTimer) return;
+  playerPositionPersistTimer = setTimeout(() => {
+    playerPositionPersistTimer = null;
+    persistPlayerPositionsNow();
+  }, 250);
+}
+
+loadPersistedPlayerPositions();
+
+function isValidCoordinate(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const earthRadius = 6371000;
+  const toRadians = Math.PI / 180;
+  const dLat = (bLat - aLat) * toRadians;
+  const dLng = (bLng - aLng) * toRadians;
+  const lat1 = aLat * toRadians;
+  const lat2 = bLat * toRadians;
+  const haversine = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return earthRadius * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
+
+function sendSocketMessage(socket: WebSocket, payload: unknown) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+}
+
+function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) {
+  const webSocketServer = new WebSocketServer({ server: httpServer, path: '/ws/game' });
+
+  webSocketServer.on('connection', (socket) => {
+    sendSocketMessage(socket, { type: 'connected', serverTime: Date.now(), tickRateHz: 20 });
+
+    socket.on('message', (rawMessage) => {
+      let message: any;
+      try {
+        message = JSON.parse(rawMessage.toString());
+      } catch {
+        sendSocketMessage(socket, { type: 'error', code: 'invalid_json' });
+        return;
+      }
+
+      if (message.type === 'authenticate') {
+        const playerId = String(message.playerId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+        const lat = Number(message.lat);
+        const lng = Number(message.lng);
+        if (!playerId || !isValidCoordinate(lat, lng)) {
+          sendSocketMessage(socket, { type: 'error', code: 'invalid_auth' });
+          return;
+        }
+
+        const username = String(message.username || playerId).slice(0, 50);
+        const avatarUrl = String(message.avatarUrl || '');
+        const combatLevel = Number(message.combatLevel) || 1;
+        const appearance = message.appearance;
+        const heading = Number(message.heading) || 0;
+
+        const existing = realtimePlayerPositions.get(playerId);
+        const position: ServerPlayerPosition = {
+          playerId,
+          username: existing?.username || username,
+          avatarUrl: existing?.avatarUrl || avatarUrl,
+          combatLevel: existing?.combatLevel || combatLevel,
+          appearance: existing?.appearance || appearance,
+          lat,
+          lng,
+          heading,
+          lastSequence: existing?.lastSequence || 0,
+          updatedAt: Date.now(),
+        };
+
+        realtimePlayerPositions.set(playerId, position);
+        if (!existing) schedulePlayerPositionPersistence();
+        realtimeClients.set(socket, {
+          playerId,
+          lastSequence: position.lastSequence,
+          lastWorldCellLat: lat,
+          lastWorldCellLng: lng,
+        });
+
+        sendSocketMessage(socket, {
+          type: 'authenticated',
+          ...position,
+          restored: Boolean(existing),
+          serverTime: Date.now(),
+        });
+
+        // Send all other online players in proximity (~2500m) — EXCLUDE SELF
+        const PROXIMITY_RADIUS_METERS = 2500;
+        const nearbyPlayers: ServerPlayerPosition[] = [];
+        realtimePlayerPositions.forEach((otherPos) => {
+          if (otherPos.playerId !== playerId) {
+            const dist = distanceMeters(lat, lng, otherPos.lat, otherPos.lng);
+            if (dist <= PROXIMITY_RADIUS_METERS) {
+              nearbyPlayers.push(otherPos);
+            }
+          }
+        });
+        sendSocketMessage(socket, {
+          type: 'nearby_players',
+          players: nearbyPlayers,
+          serverTime: Date.now(),
+        });
+
+        // SERVER-AUTHORITATIVE WORLD STATE: send all nodes + dinos from spatial cells
+        const worldCells = getCellsAroundLocation(lat, lng, 650);
+        sendSocketMessage(socket, {
+          type: 'world_state',
+          nodes: worldCells.nodes,
+          dinos: worldCells.dinos,
+          serverTime: Date.now(),
+        });
+
+        // Broadcast join to other connected players in proximity
+        const joinMsg = JSON.stringify({ type: 'player_joined', player: position, serverTime: Date.now() });
+        realtimeClients.forEach((otherClient, otherSocket) => {
+          if (otherSocket !== socket && otherSocket.readyState === WebSocket.OPEN) {
+            const otherPos = realtimePlayerPositions.get(otherClient.playerId);
+            if (otherPos && distanceMeters(lat, lng, otherPos.lat, otherPos.lng) <= PROXIMITY_RADIUS_METERS) {
+              otherSocket.send(joinMsg);
+            }
+          }
+        });
+        return;
+      }
+
+      const client = realtimeClients.get(socket);
+      if (!client) {
+        sendSocketMessage(socket, { type: 'error', code: 'not_authenticated' });
+        return;
+      }
+
+      // Query Spatial Grid cells — returns full authoritative world_state
+      if (message.type === 'query_cells') {
+        const queryLat = Number(message.lat);
+        const queryLng = Number(message.lng);
+        const radius = Number(message.radius) || 650;
+        if (isValidCoordinate(queryLat, queryLng)) {
+          const cellsData = getCellsAroundLocation(queryLat, queryLng, radius);
+          sendSocketMessage(socket, {
+            type: 'world_state',
+            nodes: cellsData.nodes,
+            dinos: cellsData.dinos,
+            serverTime: Date.now(),
+          });
+          // Update client's last known cell center
+          client.lastWorldCellLat = queryLat;
+          client.lastWorldCellLng = queryLng;
+        }
+        return;
+      }
+
+      // Shared World Harvest Node
+      if (message.type === 'harvest_node') {
+        const nodeId = String(message.nodeId || '');
+        const damage = Number(message.damage) || 25;
+        const res = harvestCellNode(nodeId, damage);
+        if (res.success && res.node) {
+          const updateMsg = JSON.stringify({
+            type: 'node_state_updated',
+            node: res.node,
+            nodeId: res.node.id,
+            currentHealth: res.node.currentHealth,
+            isDepleted: res.isDepleted,
+            harvesterId: client.playerId,
+          });
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+          });
+        }
+        return;
+      }
+
+      // Shared World Dino Combat
+      if (message.type === 'damage_dino') {
+        const dinoId = String(message.dinoId || '');
+        const damage = Number(message.damage) || 15;
+        const torporDmg = Number(message.torporDamage) || 0;
+        const res = damageCellDino(dinoId, damage, torporDmg);
+        if (res.success && res.dino) {
+          const updateMsg = JSON.stringify({
+            type: 'dino_state_updated',
+            dino: res.dino,
+            dinoId: res.dino.id,
+            currentHp: res.dino.hp,
+            currentTorpor: res.dino.torpor,
+            isUnconscious: res.dino.isUnconscious,
+            isDead: res.dino.isDead,
+            attackerId: client.playerId,
+          });
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+          });
+        }
+        return;
+      }
+
+      // Shared World Dino Tranquilizing
+      if (message.type === 'tranquilize_dino') {
+        const dinoId = String(message.dinoId || '');
+        const torporDmg = Number(message.torporDamage) || 35;
+        const res = damageCellDino(dinoId, 0, torporDmg);
+        if (res.success && res.dino) {
+          const updateMsg = JSON.stringify({
+            type: 'dino_state_updated',
+            dino: res.dino,
+            dinoId: res.dino.id,
+            currentHp: res.dino.hp,
+            currentTorpor: res.dino.torpor,
+            isUnconscious: res.dino.isUnconscious,
+            isDead: res.dino.isDead,
+            attackerId: client.playerId,
+          });
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+          });
+        }
+        return;
+      }
+
+      // Shared World Dino Taming / State Update
+      if (message.type === 'update_dino') {
+        const dinoId = String(message.dinoId || '');
+        const updates = message.updates || {};
+        const res = updateCellDino(dinoId, updates);
+        if (res.success && res.dino) {
+          const updateMsg = JSON.stringify({
+            type: 'dino_state_updated',
+            dino: res.dino,
+            dinoId: res.dino.id,
+            currentHp: res.dino.hp,
+            currentTorpor: res.dino.torpor,
+            isUnconscious: res.dino.isUnconscious,
+            isDead: res.dino.isDead,
+            tameProgress: res.dino.tameProgress,
+            tamingInventory: res.dino.tamingInventory,
+            hunger: res.dino.hunger,
+          });
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+          });
+        }
+        return;
+      }
+
+      // Shared World Dino Removal (tamed into cryopod or carcass harvested)
+      if (message.type === 'remove_dino') {
+        const dinoId = String(message.dinoId || '');
+        const removed = removeCellDino(dinoId);
+        if (removed) {
+          const remMsg = JSON.stringify({ type: 'dino_removed', dinoId, serverTime: Date.now() });
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(remMsg);
+          });
+        }
+        return;
+      }
+
+      // Realtime Global & Proximity Chat
+      if (message.type === 'chat_message') {
+        const sender = realtimePlayerPositions.get(client.playerId);
+        const chatPayload = JSON.stringify({
+          type: 'chat_message',
+          id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          sender: sender?.username || 'Aventureiro',
+          senderId: client.playerId,
+          text: String(message.text || '').slice(0, 250),
+          category: message.category || 'player',
+          targetPlayerId: message.targetPlayerId,
+          timestamp: Date.now(),
+        });
+
+        if (message.targetPlayerId) {
+          realtimeClients.forEach((c, s) => {
+            if ((c.playerId === message.targetPlayerId || c.playerId === client.playerId) && s.readyState === WebSocket.OPEN) {
+              s.send(chatPayload);
+            }
+          });
+        } else {
+          realtimeClients.forEach((_c, s) => {
+            if (s.readyState === WebSocket.OPEN) s.send(chatPayload);
+          });
+        }
+        return;
+      }
+
+      // Player Emotes (wave, cheer, dance, taunt, bow)
+      if (message.type === 'player_emote') {
+        const sender = realtimePlayerPositions.get(client.playerId);
+        const emotePayload = JSON.stringify({
+          type: 'player_emote',
+          playerId: client.playerId,
+          username: sender?.username || 'Aventureiro',
+          emote: String(message.emote || 'wave'),
+          timestamp: Date.now(),
+        });
+        realtimeClients.forEach((_c, s) => {
+          if (s.readyState === WebSocket.OPEN) s.send(emotePayload);
+        });
+        return;
+      }
+
+      // PvP Duel Negotiation & Combat
+      if (message.type === 'duel_request' || message.type === 'duel_response' || message.type === 'duel_action' || message.type === 'duel_end') {
+        const targetId = message.targetPlayerId;
+        const duelPayload = JSON.stringify({
+          ...message,
+          fromPlayerId: client.playerId,
+          fromUsername: realtimePlayerPositions.get(client.playerId)?.username || 'Desafiante',
+          timestamp: Date.now(),
+        });
+        realtimeClients.forEach((c, s) => {
+          if ((c.playerId === targetId || c.playerId === client.playerId) && s.readyState === WebSocket.OPEN) {
+            s.send(duelPayload);
+          }
+        });
+        return;
+      }
+
+      // Party / Tribe Invitations
+      if (message.type === 'party_invite' || message.type === 'party_response' || message.type === 'party_leave') {
+        const targetId = message.targetPlayerId;
+        const partyPayload = JSON.stringify({
+          ...message,
+          fromPlayerId: client.playerId,
+          fromUsername: realtimePlayerPositions.get(client.playerId)?.username || 'Líder',
+          timestamp: Date.now(),
+        });
+        realtimeClients.forEach((c, s) => {
+          if ((c.playerId === targetId || c.playerId === client.playerId) && s.readyState === WebSocket.OPEN) {
+            s.send(partyPayload);
+          }
+        });
+        return;
+      }
+
+      // Player-to-Player Item Trading
+      if (message.type === 'trade_request' || message.type === 'trade_response' || message.type === 'trade_update' || message.type === 'trade_confirm' || message.type === 'trade_cancel') {
+        const targetId = message.targetPlayerId;
+        const tradePayload = JSON.stringify({
+          ...message,
+          fromPlayerId: client.playerId,
+          fromUsername: realtimePlayerPositions.get(client.playerId)?.username || 'Comerciante',
+          timestamp: Date.now(),
+        });
+        realtimeClients.forEach((c, s) => {
+          if ((c.playerId === targetId || c.playerId === client.playerId) && s.readyState === WebSocket.OPEN) {
+            s.send(tradePayload);
+          }
+        });
+        return;
+      }
+
+      // Movement & Position Synchronization
+      if (message.type === 'move' || message.type === 'teleport' || message.type === 'player_position') {
+        const sequence = Math.floor(Number(message.sequence)) || (client.lastSequence + 1);
+        const lat = Number(message.lat);
+        const lng = Number(message.lng);
+        const heading = Number(message.heading) || 0;
+        const isMoving = Boolean(message.isMoving);
+        const previous = realtimePlayerPositions.get(client.playerId);
+
+        if (!previous || !isValidCoordinate(lat, lng)) {
+          return;
+        }
+
+        const now = Date.now();
+        const position: ServerPlayerPosition = {
+          ...previous,
+          lat,
+          lng,
+          heading,
+          lastSequence: sequence,
+          updatedAt: now,
+        };
+
+        client.lastSequence = sequence;
+        realtimePlayerPositions.set(client.playerId, position);
+        schedulePlayerPositionPersistence();
+
+        const presence = JSON.stringify({
+          type: 'player_position',
+          playerId: client.playerId,
+          lat,
+          lng,
+          heading,
+          isMoving,
+          updatedAt: now,
+          serverTime: now,
+        });
+
+        realtimeClients.forEach((_otherClient, otherSocket) => {
+          if (otherSocket !== socket && otherSocket.readyState === WebSocket.OPEN) {
+            otherSocket.send(presence);
+          }
+        });
+
+        // SERVER-AUTHORITATIVE: auto-push new world cells when player moves >150m
+        const cellDist = distanceMeters(client.lastWorldCellLat, client.lastWorldCellLng, lat, lng);
+        if (cellDist > 150) {
+          client.lastWorldCellLat = lat;
+          client.lastWorldCellLng = lng;
+          const newCells = getCellsAroundLocation(lat, lng, 650);
+          sendSocketMessage(socket, {
+            type: 'world_state_update',
+            nodes: newCells.nodes,
+            dinos: newCells.dinos,
+            serverTime: Date.now(),
+          });
+        }
+      }
+    });
+
+    socket.on('close', () => {
+      const client = realtimeClients.get(socket);
+      if (client) {
+        realtimeClients.delete(socket);
+        const leaveMsg = JSON.stringify({
+          type: 'player_left',
+          playerId: client.playerId,
+          serverTime: Date.now(),
+        });
+        realtimeClients.forEach((_c, otherSocket) => {
+          if (otherSocket.readyState === WebSocket.OPEN) otherSocket.send(leaveMsg);
+        });
+      }
+    });
+  });
+
+  // Authoritative World Active Cell Tick (every 2s): gentle dino roaming & node respawns
+  setInterval(() => {
+    if (realtimeClients.size === 0) return;
+    const playerCoords = Array.from(realtimePlayerPositions.values()).map((p) => ({ lat: p.lat, lng: p.lng }));
+    const tickResult = tickActiveSpatialCells(playerCoords);
+
+    if (tickResult.movedDinos.length > 0) {
+      const moveMsg = JSON.stringify({ type: 'dino_positions', dinos: tickResult.movedDinos, serverTime: Date.now() });
+      realtimeClients.forEach((_c, s) => {
+        if (s.readyState === WebSocket.OPEN) s.send(moveMsg);
+      });
+    }
+
+    tickResult.respawnedNodes.forEach((node) => {
+      const respawnMsg = JSON.stringify({
+        type: 'node_state_updated',
+        node,
+        nodeId: node.id,
+        currentHealth: node.maxHealth,
+        isDepleted: false,
+        serverTime: Date.now(),
+      });
+      realtimeClients.forEach((_c, s) => {
+        if (s.readyState === WebSocket.OPEN) s.send(respawnMsg);
+      });
+    });
+
+    // Broadcast unconscious dino taming & torpor changes from server tick
+    tickResult.updatedDinos.forEach((dino) => {
+      const updateMsg = JSON.stringify({
+        type: 'dino_state_updated',
+        dino,
+        dinoId: dino.id,
+        currentHp: dino.hp,
+        currentTorpor: dino.torpor,
+        isUnconscious: dino.isUnconscious,
+        isDead: dino.isDead,
+        tameProgress: dino.tameProgress,
+        tamingInventory: dino.tamingInventory,
+        hunger: dino.hunger,
+        serverTime: Date.now(),
+      });
+      realtimeClients.forEach((_c, s) => {
+        if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+      });
+    });
+
+    tickResult.removedDinos.forEach((dinoId) => {
+      const remMsg = JSON.stringify({ type: 'dino_removed', dinoId, serverTime: Date.now() });
+      realtimeClients.forEach((_c, s) => {
+        if (s.readyState === WebSocket.OPEN) s.send(remMsg);
+      });
+    });
+  }, 2000);
+
+  return webSocketServer;
+}
 
 // High-fidelity procedural OpenStreetMap (OSM) element generator
 function generateProceduralOsmData(query: string): any {
@@ -314,6 +880,111 @@ app.post('/api/overpass-proxy', async (req, res) => {
   res.json(compiledData);
 });
 
+// SERVER-AUTHORITATIVE REST endpoint for spatial world cells (nodes + dinos)
+app.get('/api/world/cells', (req, res) => {
+  const lat = parseFloat(req.query.lat as string);
+  const lng = parseFloat(req.query.lng as string);
+  const radius = parseInt(req.query.radius as string) || 650;
+
+  if (!isValidCoordinate(lat, lng)) {
+    res.status(400).json({ error: 'Invalid lat/lng coordinates' });
+    return;
+  }
+
+  const cellsData = getCellsAroundLocation(lat, lng, radius);
+  res.json({
+    nodes: cellsData.nodes,
+    dinos: cellsData.dinos,
+    cellCount: cellsData.cells.length,
+    serverTime: Date.now(),
+  });
+});
+
+app.post('/api/world/dino/update', (req, res) => {
+  const { dinoId, updates } = req.body;
+  if (!dinoId) {
+    res.status(400).json({ error: 'Missing dinoId' });
+    return;
+  }
+  const result = updateCellDino(dinoId, updates || {});
+  if (result.success && result.dino) {
+    res.json({ success: true, dino: result.dino });
+  } else {
+    res.status(404).json({ error: 'Dino not found' });
+  }
+});
+
+app.post('/api/world/dino/remove', (req, res) => {
+  const { dinoId } = req.body;
+  if (!dinoId) {
+    res.status(400).json({ error: 'Missing dinoId' });
+    return;
+  }
+  const removed = removeCellDino(dinoId);
+  if (removed) {
+    res.json({ success: true });
+  } else {
+    res.status(404).json({ error: 'Dino not found' });
+  }
+});
+
+app.get('/api/ecosystem/clock', (_req, res) => {
+  res.json({
+    epoch: ecosystemEpoch,
+    startedAt: ecosystemStartedAt,
+    serverNow: Date.now(),
+  });
+});
+
+// Cached proxy for the Open-Meteo / Copernicus GLO-90 elevation service.
+app.post('/api/elevation-proxy', async (req, res) => {
+  const latitudes = Array.isArray(req.body?.latitudes) ? req.body.latitudes.map(Number) : [];
+  const longitudes = Array.isArray(req.body?.longitudes) ? req.body.longitudes.map(Number) : [];
+  if (
+    latitudes.length === 0 ||
+    latitudes.length !== longitudes.length ||
+    latitudes.length > 100 ||
+    latitudes.some((value: number) => !Number.isFinite(value) || value < -90 || value > 90) ||
+    longitudes.some((value: number) => !Number.isFinite(value) || value < -180 || value > 180)
+  ) {
+    res.status(400).json({ error: 'Invalid elevation coordinate arrays (maximum 100 pairs).' });
+    return;
+  }
+
+  const cacheKey = latitudes.map((lat: number, index: number) =>
+    `${lat.toFixed(5)},${longitudes[index].toFixed(5)}`
+  ).join('|');
+  const cached = elevationCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < ELEVATION_CACHE_TTL) {
+    res.json({ elevations: cached.elevations, source: 'copernicus_glo90', cached: true });
+    return;
+  }
+
+  try {
+    const params = new URLSearchParams({
+      latitude: latitudes.join(','),
+      longitude: longitudes.join(','),
+    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const response = await fetch(`https://api.open-meteo.com/v1/elevation?${params}`, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'OthertWorld/1.0 elevation-terrain' },
+    });
+    clearTimeout(timeout);
+    if (!response.ok) throw new Error(`Elevation provider returned ${response.status}`);
+    const payload = await response.json() as { elevation?: number[] };
+    if (!Array.isArray(payload.elevation) || payload.elevation.length !== latitudes.length) {
+      throw new Error('Elevation provider returned an invalid sample count');
+    }
+    const elevations = payload.elevation.map(Number);
+    elevationCache.set(cacheKey, { elevations, timestamp: Date.now() });
+    res.json({ elevations, source: 'copernicus_glo90', cached: false });
+  } catch (error: any) {
+    res.status(502).json({ error: 'Elevation service unavailable', detail: error?.message || String(error) });
+  }
+});
+
 // Community In-Memory State for Interactive Collaborative RPG Experience
 interface Discovery {
   id: string;
@@ -557,9 +1228,171 @@ app.post('/api/community/raids/:id/join', (req, res) => {
   res.json({ success: true, participantsCount: raid.participantsCount });
 });
 
+// --- AUTHENTICATION ENDPOINTS ---
+app.post('/api/auth/register', (req, res) => {
+  const result = registerUser(req.body);
+  if (!result.success) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { identifier, password } = req.body;
+  if (!identifier || !password) {
+    res.status(400).json({ error: 'Usuário e senha são obrigatórios.' });
+    return;
+  }
+  const result = loginUser(identifier, password);
+  if (!result.success) {
+    res.status(401).json({ error: result.error });
+    return;
+  }
+  res.json(result);
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader ? authHeader.replace('Bearer ', '').trim() : (req.query.token as string);
+  if (!token) {
+    res.status(401).json({ error: 'Token não fornecido.' });
+    return;
+  }
+  const user = getUserByToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Sessão inválida ou expirada.' });
+    return;
+  }
+  res.json({ success: true, user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader ? authHeader.replace('Bearer ', '').trim() : (req.body.token as string);
+  if (token) logoutToken(token);
+  res.json({ success: true });
+});
+
+app.post('/api/player/sync', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader ? authHeader.replace('Bearer ', '').trim() : (req.body.token as string);
+  if (!token) {
+    res.status(401).json({ error: 'Não autorizado' });
+    return;
+  }
+  const user = getUserByToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Sessão inválida' });
+    return;
+  }
+  const { profile } = req.body;
+  if (profile) {
+    updateUserProfile(user.uid, profile);
+  }
+  res.json({ success: true });
+});
+
+// --- GEOLOCATION IP FALLBACK ---
+app.get('/api/geo/ip', async (req, res) => {
+  const ip = extractClientIp(req);
+  const geo = await resolveLocationFromIp(ip);
+  res.json(geo);
+});
+
+// --- SPATIAL WORLD CELLS (POKÉMON GO STYLE) ---
+app.get('/api/world/cells', (req, res) => {
+  const lat = parseFloat(req.query.lat as string);
+  const lng = parseFloat(req.query.lng as string);
+  const radius = parseFloat(req.query.radius as string) || 650;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    res.status(400).json({ error: 'Invalid coordinates' });
+    return;
+  }
+  const data = getCellsAroundLocation(lat, lng, radius);
+  res.json(data);
+});
+
+app.post('/api/world/node/harvest', (req, res) => {
+  const { nodeId, damage } = req.body;
+  if (!nodeId) {
+    res.status(400).json({ error: 'Missing nodeId' });
+    return;
+  }
+  const result = harvestCellNode(nodeId, Number(damage) || 25);
+  res.json(result);
+});
+
+app.post('/api/world/dino/damage', (req, res) => {
+  const { dinoId, damage } = req.body;
+  if (!dinoId) {
+    res.status(400).json({ error: 'Missing dinoId' });
+    return;
+  }
+  const result = damageCellDino(dinoId, Number(damage) || 15);
+  res.json(result);
+});
+
+app.post('/api/world/dino/update', (req, res) => {
+  const { dinoId, updates } = req.body;
+  if (!dinoId) {
+    res.status(400).json({ error: 'Missing dinoId' });
+    return;
+  }
+  const result = updateCellDino(dinoId, updates || {});
+  if (result.success && result.dino) {
+    const payload = JSON.stringify({
+      type: 'dino_state_updated',
+      dinoId: result.dino.id,
+      currentHp: result.dino.hp,
+      currentTorpor: result.dino.torpor,
+      isUnconscious: result.dino.isUnconscious,
+      isDead: result.dino.isDead,
+      tameProgress: result.dino.tameProgress,
+      tamingInventory: result.dino.tamingInventory,
+      hunger: result.dino.hunger,
+      dino: result.dino,
+    });
+    realtimeClients.forEach((_, clientWs) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(payload);
+      }
+    });
+  }
+  res.json(result);
+});
+
+app.post('/api/world/dino/remove', (req, res) => {
+  const { dinoId } = req.body;
+  if (!dinoId) {
+    res.status(400).json({ error: 'Missing dinoId' });
+    return;
+  }
+  const success = removeCellDino(dinoId);
+  if (success) {
+    const payload = JSON.stringify({ type: 'dino_removed', dinoId });
+    realtimeClients.forEach((_, clientWs) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(payload);
+      }
+    });
+  }
+  res.json({ success });
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() });
+  res.json({ status: 'ok', time: new Date().toISOString(), realtimePlayers: realtimeClients.size });
+});
+
+app.get('/api/player-position/:playerId', (req, res) => {
+  const playerId = String(req.params.playerId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  const position = realtimePlayerPositions.get(playerId);
+  if (!position) {
+    res.status(404).json({ error: 'player_position_not_found' });
+    return;
+  }
+  res.json(position);
 });
 
 async function startServer() {
@@ -581,8 +1414,11 @@ async function startServer() {
     console.log('[Server] Serving static production build from /dist');
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = createServer(app);
+  attachRealtimeWorldServer(httpServer);
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[Server] Running on http://0.0.0.0:${PORT}`);
+    console.log(`[Realtime] WebSocket world state available at ws://0.0.0.0:${PORT}/ws/game`);
   });
 }
 

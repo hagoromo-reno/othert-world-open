@@ -16,6 +16,10 @@ import {
   ConstructionBlock,
   ConstructionMaterial,
   ConstructionPieceType,
+  OnlinePlayer,
+  DuelSession,
+  TradeSession,
+  PartyMember,
 } from '../types/game';
 import { MapFeatureSet } from '../types/map3d';
 import {
@@ -45,11 +49,7 @@ import {
 } from '../types/dinosaur';
 import { ARK_ISLAND_DINOSAURS } from '../data/arkDinosaurDatabase';
 import { getDinoHarvestReach } from '../utils/companionService';
-import {
-  generateWildDinosaurs,
-  stepDinosaurSimulation,
-  replenishWildDinosaurs,
-} from '../utils/dinosaurAIEngine';
+// Dinosaur AI is now server-authoritative (no client-side simulation)
 import {
   createTamedCompanionFromDino,
   generateCompanionHarvest,
@@ -209,6 +209,37 @@ interface GameContextType {
   startRaid: (dungeonId: string, dungeonName: string, dungeonLat: number, dungeonLng: number) => Promise<void>;
   joinRaid: (raidId: string) => Promise<void>;
   refreshCommunityData: () => Promise<void>;
+  nearbyPlayers: OnlinePlayer[];
+  selectedPlayer: OnlinePlayer | null;
+  selectPlayer: (player: OnlinePlayer | null) => void;
+  duelSession: DuelSession | null;
+  startDuelChallenge: (targetPlayerId: string) => void;
+  respondToDuel: (accepted: boolean) => void;
+  attackInDuel: () => void;
+  forfeitDuel: () => void;
+  party: PartyMember[];
+  inviteToParty: (targetPlayerId: string) => void;
+  respondToParty: (accepted: boolean) => void;
+  leaveParty: () => void;
+  tradeSession: TradeSession | null;
+  startTrade: (targetPlayerId: string) => void;
+  respondToTrade: (accepted: boolean) => void;
+  addItemToTrade: (item: GameItem, quantity: number) => void;
+  confirmTrade: () => void;
+  cancelTrade: () => void;
+  sendPlayerEmote: (emote: string) => void;
+  sendChatMessageRealtime: (text: string, category?: string, targetPlayerId?: string) => void;
+  registerAccount: (params: {
+    username: string;
+    email: string;
+    password: string;
+    repeatPassword: string;
+    selectedClass?: string;
+  }) => Promise<{ success: boolean; error?: string }>;
+  loginAccount: (identifier: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  isLocationModalOpen: boolean;
+  setIsLocationModalOpen: (open: boolean) => void;
+  resolveUserInitialLocation: (coords: { lat: number; lng: number; source: 'gps' | 'ip' }) => void;
 }
 
 const STORAGE_KEY = 'aethelgard_player_save_v1';
@@ -298,18 +329,427 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Settings
   const [isGpsActive, setIsGpsActive] = useState<boolean>(false);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const AUTH_TOKEN_KEY = 'aethelgard_auth_token_v1';
+  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem(AUTH_TOKEN_KEY));
+  const [nearbyPlayers, setNearbyPlayers] = useState<OnlinePlayer[]>([]);
+  const [selectedPlayer, setSelectedPlayer] = useState<OnlinePlayer | null>(null);
+  const [duelSession, setDuelSession] = useState<DuelSession | null>(null);
+  const [party, setParty] = useState<PartyMember[]>([]);
+  const [tradeSession, setTradeSession] = useState<TradeSession | null>(null);
+  const [isLocationModalOpen, setIsLocationModalOpen] = useState<boolean>(false);
+  const userRef = useRef<UserProfile | null>(user);
+  userRef.current = user;
+
+  const socketRef = useRef<WebSocket | null>(null);
+  const lastWsMoveSentRef = useRef<number>(0);
+  const idleWsTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const sendWsMessage = useCallback((payload: any) => {
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  // Auto-authenticate with server session token on startup
+  useEffect(() => {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token) return;
+    fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.success && data.user) {
+          setUser((current) => {
+            // Anti-rollback: retain existing player location if valid
+            if (current?.location && Number.isFinite(current.location.lat) && Number.isFinite(current.location.lng)) {
+              return {
+                ...data.user,
+                location: current.location,
+              };
+            }
+            return data.user;
+          });
+          setAuthToken(token);
+        } else {
+          localStorage.removeItem(AUTH_TOKEN_KEY);
+          setAuthToken(null);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Real-time WebSocket connection to /ws/game for multiplayer proximity & world synchronization
+  useEffect(() => {
+    if (!user) return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/game`;
+    let socket: WebSocket | null = null;
+    let keepAliveTimer: NodeJS.Timeout | null = null;
+    let reconnectTimer: NodeJS.Timeout | null = null;
+    let isDisposed = false;
+
+    const connectWebSocket = () => {
+      if (isDisposed) return;
+      if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) return;
+
+      try {
+        socket = new WebSocket(wsUrl);
+        socketRef.current = socket;
+
+        socket.onopen = () => {
+          if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          const currentUser = userRef.current || user;
+          socket?.send(
+            JSON.stringify({
+              type: 'authenticate',
+              playerId: currentUser.uid,
+              username: currentUser.displayName,
+              avatarUrl: currentUser.avatarUrl,
+              combatLevel: calculateCombatLevel(currentUser.skills),
+              appearance: currentUser.appearance,
+              lat: currentUser.location.lat,
+              lng: currentUser.location.lng,
+              heading: currentUser.location.heading || 0,
+            })
+          );
+        };
+
+        socket.onclose = () => {
+          socketRef.current = null;
+          if (!isDisposed && !reconnectTimer) {
+            reconnectTimer = setTimeout(connectWebSocket, 1500);
+          }
+        };
+
+        socket.onerror = () => {
+          try {
+            socket?.close();
+          } catch {}
+        };
+
+        socket.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data);
+            if (msg.type === 'nearby_players') {
+              // FILTER SELF from nearby players to prevent duplicate avatar
+              const filtered = (msg.players || []).filter((p: any) => p.playerId !== user.uid);
+              setNearbyPlayers(filtered);
+            } else if (msg.type === 'player_joined') {
+              // FILTER SELF from player_joined to prevent duplicate avatar
+              if (msg.player.playerId === user.uid) return;
+              setNearbyPlayers((prev) => {
+                const filtered = prev.filter((p) => p.playerId !== msg.player.playerId);
+                return [...filtered, msg.player];
+              });
+            } else if (msg.type === 'player_position') {
+              setNearbyPlayers((prev) =>
+                prev.map((p) =>
+                  p.playerId === msg.playerId
+                    ? {
+                        ...p,
+                        lat: msg.lat,
+                        lng: msg.lng,
+                        heading: msg.heading,
+                        isMoving: msg.isMoving,
+                        updatedAt: msg.updatedAt || Date.now(),
+                      }
+                    : p
+                )
+              );
+            } else if (msg.type === 'player_left') {
+              setNearbyPlayers((prev) => prev.filter((p) => p.playerId !== msg.playerId));
+              setSelectedPlayer((curr) => (curr?.playerId === msg.playerId ? null : curr));
+            } else if (msg.type === 'node_state_updated') {
+              setNodes((prev) =>
+                prev.map((n) =>
+                  n.id === msg.nodeId || (msg.node && n.id === msg.node.id)
+                    ? {
+                        ...n,
+                        currentHealth: msg.currentHealth !== undefined ? msg.currentHealth : (msg.node?.currentHealth ?? n.currentHealth),
+                        isDepleted: msg.isDepleted !== undefined ? msg.isDepleted : (msg.node?.isDepleted ?? n.isDepleted),
+                        lastDepletedAt: msg.isDepleted ? (msg.lastDepletedAt || Date.now()) : undefined,
+                      }
+                    : n
+                )
+              );
+            // SERVER-AUTHORITATIVE: full world state (nodes + dinos) on connect or cell query
+            } else if (msg.type === 'world_state') {
+              if (Array.isArray(msg.nodes)) {
+                setNodes(msg.nodes);
+              }
+              if (Array.isArray(msg.dinos)) {
+                setDinos((prevDinos) => {
+                  // Preserve dinos being actively tamed by this client
+                  const inTaming = prevDinos.filter(
+                    (d) => d.isUnconscious || (d.tameProgress && d.tameProgress > 0) || (d.tamingInventory && d.tamingInventory.length > 0)
+                  );
+                  const inTamingIds = new Set(inTaming.map((d) => d.id));
+                  const serverDinos = msg.dinos.filter((d: LiveDinosaur) => !inTamingIds.has(d.id));
+                  return [...inTaming, ...serverDinos];
+                });
+              }
+            // SERVER-AUTHORITATIVE: incremental world state update (merge new cells on movement)
+            } else if (msg.type === 'world_state_update') {
+              if (Array.isArray(msg.nodes)) {
+                setNodes((prev) => {
+                  const existingIds = new Set(prev.map((n) => n.id));
+                  const newNodes = msg.nodes.filter((n: ResourceNode) => !existingIds.has(n.id));
+                  // Also update existing nodes (health/depletion could have changed)
+                  const updatedMap = new Map<string, ResourceNode>(msg.nodes.map((n: ResourceNode) => [n.id, n]));
+                  const merged = prev.map((n) => {
+                    const updated = updatedMap.get(n.id);
+                    return updated ? { ...n, currentHealth: updated.currentHealth, isDepleted: updated.isDepleted } : n;
+                  });
+                  return [...merged, ...newNodes];
+                });
+              }
+              if (Array.isArray(msg.dinos)) {
+                setDinos((prevDinos) => {
+                  const inTaming = prevDinos.filter(
+                    (d) => d.isUnconscious || (d.tameProgress && d.tameProgress > 0) || (d.tamingInventory && d.tamingInventory.length > 0)
+                  );
+                  const inTamingIds = new Set(inTaming.map((d) => d.id));
+                  const serverDinos = msg.dinos.filter((d: LiveDinosaur) => !inTamingIds.has(d.id));
+                  return [...inTaming, ...serverDinos];
+                });
+              }
+            } else if (msg.type === 'dino_positions' && Array.isArray(msg.dinos)) {
+              const posMap = new Map<string, any>(msg.dinos.map((d: any) => [d.id, d]));
+              setDinos((prev) =>
+                prev.map((dino) => {
+                  const u = posMap.get(dino.id);
+                  if (!u) return dino;
+                  return {
+                    ...dino,
+                    lat: u.lat,
+                    lng: u.lng,
+                    heading: u.heading,
+                    state: u.state || dino.state,
+                  };
+                })
+              );
+            } else if (msg.type === 'dino_state_updated') {
+              const updateFn = (d: LiveDinosaur): LiveDinosaur => ({
+                ...d,
+                hp: msg.currentHp !== undefined ? msg.currentHp : (msg.dino?.hp ?? d.hp),
+                torpor: msg.currentTorpor !== undefined ? msg.currentTorpor : (msg.dino?.torpor ?? d.torpor),
+                isUnconscious: msg.isUnconscious !== undefined ? msg.isUnconscious : (msg.dino?.isUnconscious ?? d.isUnconscious),
+                isDead: msg.isDead !== undefined ? msg.isDead : (msg.dino?.isDead ?? d.isDead),
+                tameProgress: msg.tameProgress !== undefined ? msg.tameProgress : (msg.dino?.tameProgress ?? d.tameProgress),
+                tamingInventory: msg.tamingInventory || msg.dino?.tamingInventory || d.tamingInventory,
+                hunger: msg.hunger !== undefined ? msg.hunger : (msg.dino?.hunger ?? d.hunger),
+                state: msg.dino?.state || (msg.isUnconscious ? 'sleeping' : msg.isDead ? 'dead' : d.state),
+              });
+              setDinos((prev) =>
+                prev.map((d) =>
+                  d.id === msg.dinoId || (msg.dino && d.id === msg.dino.id) ? updateFn(d) : d
+                )
+              );
+              // Real-time synchronization for selected dinosaur modal across all players!
+              setSelectedDino((curr) => {
+                if (curr && (curr.id === msg.dinoId || (msg.dino && curr.id === msg.dino.id))) {
+                  return updateFn(curr);
+                }
+                return curr;
+              });
+            } else if (msg.type === 'dino_removed') {
+              setDinos((prev) => prev.filter((d) => d.id !== msg.dinoId));
+              setSelectedDino((curr) => (curr?.id === msg.dinoId ? null : curr));
+            } else if (msg.type === 'chat_message') {
+              setChatLogs((prev) => [
+                ...prev,
+                {
+                  id: msg.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  sender: msg.sender,
+                  text: msg.text,
+                  category: msg.category || 'player',
+                  timestamp: msg.timestamp || Date.now(),
+                },
+              ]);
+            } else if (msg.type === 'player_emote') {
+              const emoteTexts: Record<string, string> = {
+                wave: 'acenou amigavelmente!',
+                cheer: 'comemorou com bravura!',
+                dance: 'está dançando com ritmo tribal!',
+                taunt: 'fez um gesto provocador desafiando para duelo!',
+                bow: 'fez uma reverência cerimonial.',
+              };
+              const desc = emoteTexts[msg.emote] || `fez o gesto ${msg.emote}!`;
+              setChatLogs((prev) => [
+                ...prev,
+                {
+                  id: `emote_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  sender: 'Mundo',
+                  text: `✨ [${msg.username}] ${desc}`,
+                  category: 'game',
+                  timestamp: Date.now(),
+                },
+              ]);
+              showToast(`✨ ${msg.username} ${desc}`);
+            } else if (msg.type === 'duel_request') {
+              setDuelSession({
+                targetPlayerId: msg.fromPlayerId,
+                targetUsername: msg.fromUsername,
+                status: 'pending_incoming',
+                myHp: userRef.current?.hp || 100,
+                myMaxHp: userRef.current?.maxHp || 100,
+                opponentHp: 100,
+                opponentMaxHp: 100,
+              });
+              sound.playDinoRoar();
+              showToast(`⚔️ [${msg.fromUsername}] desafiou você para um duelo PvP!`);
+            } else if (msg.type === 'duel_response') {
+              if (msg.accepted) {
+                setDuelSession((prev) =>
+                  prev ? { ...prev, status: 'active', startedAt: Date.now() } : null
+                );
+                showToast(`⚔️ Duelo com ${msg.fromUsername} começou!`);
+                sound.playSlash();
+              } else {
+                setDuelSession(null);
+                showToast(`🛡️ ${msg.fromUsername} recusou o duelo.`);
+              }
+            } else if (msg.type === 'duel_action') {
+              setDuelSession((prev) => {
+                if (!prev) return null;
+                const dmg = Number(msg.damage) || 12;
+                const newMyHp = Math.max(0, prev.myHp - dmg);
+                if (newMyHp <= 0) {
+                  sendWsMessage({
+                    type: 'duel_end',
+                    targetPlayerId: prev.targetPlayerId,
+                    winnerId: prev.targetPlayerId,
+                  });
+                  showToast(`☠️ Você foi derrotado no duelo por ${prev.targetUsername}!`);
+                  return { ...prev, myHp: 0, status: 'finished', winnerId: prev.targetPlayerId };
+                }
+                return { ...prev, myHp: newMyHp };
+              });
+              sound.playMonsterHit();
+            } else if (msg.type === 'duel_end') {
+              setDuelSession((prev) => {
+                if (!prev) return null;
+                const won = msg.winnerId === userRef.current?.uid;
+                if (won) {
+                  showToast(`🏆 Vitória! Você derrotou ${prev.targetUsername} no duelo!`);
+                  sound.playLevelUp();
+                  awardXp('combat', 150);
+                } else {
+                  showToast(`☠️ O duelo com ${prev.targetUsername} foi encerrado.`);
+                }
+                return { ...prev, status: 'finished', winnerId: msg.winnerId };
+              });
+            } else if (msg.type === 'party_invite') {
+              showToast(`🛡️ [${msg.fromUsername}] convidou você para formar um grupo!`);
+            } else if (msg.type === 'trade_request') {
+              setTradeSession({
+                targetPlayerId: msg.fromPlayerId,
+                targetUsername: msg.fromUsername,
+                status: 'pending_incoming',
+                myItems: [],
+                myGold: 0,
+                myConfirmed: false,
+                opponentItems: [],
+                opponentGold: 0,
+                opponentConfirmed: false,
+              });
+              showToast(`💰 [${msg.fromUsername}] quer negociar itens com você!`);
+            }
+          } catch {
+            // ignore malformed ws messages
+          }
+        };
+      } catch {
+        if (!isDisposed && !reconnectTimer) {
+          reconnectTimer = setTimeout(connectWebSocket, 2000);
+        }
+      }
+    };
+
+    connectWebSocket();
+
+    // Reconnect immediately and refresh world state when returning from background/inactive tab
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          connectWebSocket();
+        } else if (userRef.current) {
+          // Request fresh state snapshot immediately upon waking up
+          const cu = userRef.current;
+          sendWsMessage({
+            type: 'query_cells',
+            lat: cu.location.lat,
+            lng: cu.location.lng,
+            radius: 650,
+          });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    keepAliveTimer = setInterval(() => {
+      if (socketRef.current?.readyState === WebSocket.OPEN && userRef.current) {
+        const currentUser = userRef.current;
+        socketRef.current.send(
+          JSON.stringify({
+            type: 'player_position',
+            playerId: currentUser.uid,
+            lat: currentUser.location.lat,
+            lng: currentUser.location.lng,
+            heading: currentUser.location.heading || 0,
+            isMoving: false,
+          })
+        );
+      } else if (!isDisposed && (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED)) {
+        connectWebSocket();
+      }
+    }, 1200);
+
+    return () => {
+      isDisposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (keepAliveTimer) clearInterval(keepAliveTimer);
+      if (socket) socket.close();
+      socketRef.current = null;
+    };
+  }, [user?.uid]);
+
   const [realGpsCoord, setRealGpsCoord] = useState<{ lat: number; lng: number } | null>(null);
-  const [hasMovedVirtually, setHasMovedVirtually] = useState<boolean>(false);
-  const hasMovedVirtuallyRef = useRef(false);
+  const HAS_MOVED_VIRTUALLY_KEY = 'aethelgard_has_moved_virtually_v2';
+  const [hasMovedVirtually, setHasMovedVirtually] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HAS_MOVED_VIRTUALLY_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const hasMovedVirtuallyRef = useRef(hasMovedVirtually);
   useEffect(() => {
     hasMovedVirtuallyRef.current = hasMovedVirtually;
+    try {
+      localStorage.setItem(HAS_MOVED_VIRTUALLY_KEY, String(hasMovedVirtually));
+    } catch {}
   }, [hasMovedVirtually]);
   const [isJoystickEnabled, setIsJoystickEnabled] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'3d' | 'map'>('3d');
   const [isCustomizerOpen, setIsCustomizerOpen] = useState<boolean>(false);
 
-  // Dinosaur System State
+  const isStealthActiveRef = useRef(false);
+  const respawnInvisibilityRemainingRef = useRef(0);
+  const herdsRef = useRef<DinoHerd[]>([]);
+  const worldFeaturesRef = useRef<MapFeatureSet | null>(null);
+  const constructionBlocksRef = useRef<ConstructionBlock[]>([]);
+  const selectedDinoRef = useRef<LiveDinosaur | null>(null);
+  const syncPosTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Dinosaur System State — SERVER-AUTHORITATIVE (no localStorage)
   const [dinos, setDinos] = useState<LiveDinosaur[]>([]);
   const [herds, setHerds] = useState<DinoHerd[]>([]);
   const [selectedDino, setSelectedDino] = useState<LiveDinosaur | null>(null);
@@ -646,7 +1086,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Keep track of the last coordinates where world nodes were generated
   const lastWorldGenCoordRef = useRef<{ lat: number; lng: number }>({ lat: 0, lng: 0 });
 
-  // Regenerate world dynamically as user moves (> 60m) or on initial load
+  // SERVER-AUTHORITATIVE: Regenerate dungeons/biome locally, rely on server for nodes + dinos
   useEffect(() => {
     if (!user) return;
     const { lat, lng } = user.location;
@@ -666,33 +1106,22 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     lastWorldGenCoordRef.current = { lat, lng };
     let isCancelled = false;
     const calculatedBiome = getBiomeAtLocation(lat, lng);
-    console.log(`[World Generation] Triggered dynamic terrain & ecosystem refresh at Lat ${lat.toFixed(5)}, Lng ${lng.toFixed(5)} (${calculatedBiome})`);
+    console.log(`[World Generation] Server-authoritative terrain refresh at Lat ${lat.toFixed(5)}, Lng ${lng.toFixed(5)} (${calculatedBiome})`);
 
-    // Instant procedural generation first so world is rendered without any delay
-    const { nodes: instantNodes, dungeons: instantDungeons, currentBiome: instantBiome } = generateLocalWorldNodes(lat, lng, 500);
-    setNodes(instantNodes);
+    // Generate ONLY dungeons and biome locally (nodes come from server)
+    const { dungeons: instantDungeons, currentBiome: instantBiome } = generateLocalWorldNodes(lat, lng, 500);
     setDungeons(instantDungeons);
     setCurrentBiome(instantBiome);
 
-    const { dinos: instantDinos, herds: instantHerds } = generateWildDinosaurs(lat, lng, 500, dinos);
-    setDinos(instantDinos);
-    setHerds(instantHerds);
-
-    // Then enrich seamlessly with OSM real-world polygon snapping
+    // Enrich with OSM real-world polygon snapping (cosmetic terrain only)
     fetchMapFeatures(lat, lng, 480, calculatedBiome)
       .then((features) => {
         if (isCancelled) return;
         setWorldFeatures(features);
         console.log(`[World Generation] Map features resolved: ${features.roads.length} roads, ${features.terrains.length} terrains, ${features.buildings?.length || 0} structures`);
-        const { nodes: newNodes, dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 500, features);
-        setNodes(newNodes);
+        const { dungeons: newDungeons, currentBiome: newBiome } = generateLocalWorldNodes(lat, lng, 500, features);
         setDungeons(newDungeons);
         setCurrentBiome(newBiome);
-
-        // Generate wild dinosaurs with realistic habitat snapping
-        const { dinos: wildDinos, herds: wildHerds } = generateWildDinosaurs(lat, lng, 500, dinos, features);
-        setDinos(wildDinos);
-        setHerds(wildHerds);
       })
       .catch((err) => {
         console.warn('Map feature snapping fallback to procedural:', err);
@@ -703,101 +1132,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user?.location.lat, user?.location.lng]);
 
-  // Real-time Dinosaur AI & Flocking Simulation Loop (Every 700ms for high responsiveness)
+  // Keep mutable refs continuously synchronized with latest render state
   useEffect(() => {
-    if (!user || !Array.isArray(dinos) || dinos.length === 0) return;
+    isStealthActiveRef.current = isStealthActive;
+    respawnInvisibilityRemainingRef.current = respawnInvisibilityRemaining;
+    herdsRef.current = herds;
+    worldFeaturesRef.current = worldFeatures;
+    constructionBlocksRef.current = constructionBlocks;
+    selectedDinoRef.current = selectedDino;
+  }, [isStealthActive, respawnInvisibilityRemaining, herds, worldFeatures, constructionBlocks, selectedDino]);
 
-    const interval = setInterval(() => {
-      setDinos((prevDinos) => {
-        if (!Array.isArray(prevDinos) || prevDinos.length === 0) {
-          return Array.isArray(prevDinos) ? prevDinos : [];
-        }
+  // SERVER-AUTHORITATIVE: Dino AI is run ONLY on the server (tickActiveSpatialCells).
+  // The client receives dino_positions, dino_state_updated, etc. via WebSocket.
+  // No local stepDinosaurSimulation or replenishWildDinosaurs loops.
 
-        // Calculate player invisibility & stealth factors
-        const isPlayerDead = user.hp <= 0;
-        const isPlayerInvisible = isPlayerDead || respawnInvisibilityRemaining > 0;
-        const stealthLevel = user.skills?.stealth?.level || 1;
-        const stealthMultiplier = isStealthActive
-          ? Math.max(0.18, 0.45 - (stealthLevel * 0.003))
-          : 1.0;
-
-        const { updatedDinos, playerAttackedDamage, combatMessages } = stepDinosaurSimulation(
-          0.7,
-          prevDinos,
-          herds,
-          user.location.lat,
-          user.location.lng,
-          user.hp,
-          isPlayerInvisible,
-          stealthMultiplier,
-          worldFeatures,
-          constructionBlocks
-        );
-
-        if (playerAttackedDamage > 0 && !isPlayerInvisible) {
-          const newHp = Math.max(0, user.hp - playerAttackedDamage);
-          setUser((u) => (u ? { ...u, hp: newHp } : null));
-          sound.playMonsterHit();
-          combatMessages.forEach((msg) => showToast(msg));
-
-          // If player hp reaches 0, trigger Death & Open Respawn Modal
-          if (newHp <= 0) {
-            setIsRespawnModalOpen(true);
-            showToast('☠️ Você sucumbiu aos perigos do mundo pré-histórico!');
-          }
-        }
-
-        // Sync selected dino if updated
-        if (selectedDino) {
-          const freshSelected = updatedDinos.find((d) => d.id === selectedDino.id);
-          if (freshSelected) setSelectedDino(freshSelected);
-        }
-
-        return updatedDinos;
-      });
-    }, 700);
-
-    return () => clearInterval(interval);
-  }, [
-    user?.location.lat,
-    user?.location.lng,
-    user?.hp,
-    user?.skills?.stealth?.level,
-    respawnInvisibilityRemaining,
-    isStealthActive,
-    herds,
-    selectedDino?.id,
-    worldFeatures,
-    constructionBlocks,
-    showToast,
-  ]);
-
-  // Controlled Continuous Wild Dinosaur Respawn Loop (Maintains 14-18 healthy wild population)
-  useEffect(() => {
-    if (!user) return;
-    const respawnInterval = setInterval(() => {
-      setDinos((prevDinos) => {
-        const safeDinos = Array.isArray(prevDinos) ? prevDinos : [];
-        const result = replenishWildDinosaurs(
-          safeDinos,
-          herds,
-          user.location.lat,
-          user.location.lng,
-          14,
-          18
-        );
-        if (result && Array.isArray(result.dinos)) {
-          if (result.herds && Array.isArray(result.herds)) {
-            setHerds(result.herds);
-          }
-          return result.dinos;
-        }
-        return safeDinos;
-      });
-    }, 10000); // Check and replenish every 10 seconds
-
-    return () => clearInterval(respawnInterval);
-  }, [user?.location.lat, user?.location.lng, herds]);
 
   // Real Geolocation Tracking
   useEffect(() => {
@@ -973,11 +1321,124 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     showToast(`Bem-vindo a Aethelgard, ${defaultName}!`);
   }, [realGpsCoord, showToast]);
 
+  const registerAccount = useCallback(async (params: {
+    username: string;
+    email: string;
+    password: string;
+    repeatPassword: string;
+    selectedClass?: string;
+  }) => {
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.user && data.token) {
+        localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+        setAuthToken(data.token);
+        let activeLoc = data.user.location;
+        try {
+          const localSaved = localStorage.getItem(STORAGE_KEY);
+          if (localSaved) {
+            const parsed = JSON.parse(localSaved);
+            if (parsed?.location && Number.isFinite(parsed.location.lat)) {
+              activeLoc = parsed.location;
+            }
+          }
+        } catch {}
+        const mergedUser = { ...data.user, location: activeLoc };
+        setUser(mergedUser);
+        userRef.current = mergedUser;
+        setIsLocationModalOpen(true);
+        sound.playLevelUp();
+        showToast(`Bem-vindo a Aethelgard, ${data.user.displayName}!`);
+        return { success: true };
+      }
+      return { success: false, error: data.error || 'Erro ao registrar conta.' };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Falha de conexão com o servidor.' };
+    }
+  }, [showToast]);
+
+  const loginAccount = useCallback(async (identifier: string, password: string) => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.user && data.token) {
+        localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+        setAuthToken(data.token);
+        setUser(data.user);
+        userRef.current = data.user;
+        sound.playLevelUp();
+        showToast(`Bem-vindo de volta, ${data.user.displayName}!`);
+        return { success: true };
+      }
+      return { success: false, error: data.error || 'Credenciais inválidas.' };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Falha ao conectar com o servidor.' };
+    }
+  }, [showToast]);
+
+  const resolveUserInitialLocation = useCallback((coords: { lat: number; lng: number; source: 'gps' | 'ip' }) => {
+    setIsLocationModalOpen(false);
+    setUser((prev) => {
+      if (!prev) return null;
+      const updated = {
+        ...prev,
+        location: {
+          ...prev.location,
+          lat: coords.lat,
+          lng: coords.lng,
+        },
+      };
+      userRef.current = updated;
+      return updated;
+    });
+
+    if (authToken) {
+      fetch('/api/player/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          profile: {
+            location: {
+              lat: coords.lat,
+              lng: coords.lng,
+            },
+          },
+        }),
+      }).catch(() => {});
+    }
+
+    showToast(
+      coords.source === 'gps'
+        ? '📍 Localização GPS sincronizada com precisão!'
+        : '🌐 Localização aproximada por IP sintonizada com sucesso!'
+    );
+  }, [authToken, showToast]);
+
   const logout = useCallback(() => {
+    if (authToken) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
     setUser(null);
+    setAuthToken(null);
+    localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(STORAGE_KEY);
     showToast('Sessão encerrada.');
-  }, [showToast]);
+  }, [authToken, showToast]);
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -1111,6 +1572,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user, showToast]);
 
   // Move player via virtual joystick
+  // Move player via virtual joystick with real-time multiplayer broadcast & heading
   const movePlayerByDelta = useCallback((deltaLat: number, deltaLng: number) => {
     setUser((prev) => {
       if (!prev) return null;
@@ -1120,22 +1582,84 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return prev;
       }
       setHasMovedVirtually(true);
+      hasMovedVirtuallyRef.current = true;
       const dist = getDistanceMeters(prev.location.lat, prev.location.lng, newLat, newLng);
 
-      return {
+      // Compute heading in radians (aligned with Three.js world space: -Z is North, +Z is South, +X is East, -X is West)
+      let heading = prev.location.heading || 0;
+      if (Math.abs(deltaLat) > 0.0000001 || Math.abs(deltaLng) > 0.0000001) {
+        heading = Math.atan2(deltaLng, -deltaLat);
+      }
+
+      const updated = {
         ...prev,
         location: {
           ...prev.location,
           lat: newLat,
           lng: newLng,
+          heading,
         },
         stats: {
           ...prev.stats,
           distanceWalkedMeters: prev.stats.distanceWalkedMeters + dist,
         },
       };
+
+      // Keep userRef synced immediately
+      userRef.current = updated;
+
+      // Broadcast position to server & nearby players in real-time
+      const now = Date.now();
+      if (now - lastWsMoveSentRef.current >= 60) {
+        lastWsMoveSentRef.current = now;
+        sendWsMessage({
+          type: 'move',
+          lat: newLat,
+          lng: newLng,
+          heading,
+          isMoving: true,
+        });
+      }
+
+      if (idleWsTimerRef.current) clearTimeout(idleWsTimerRef.current);
+      idleWsTimerRef.current = setTimeout(() => {
+        sendWsMessage({
+          type: 'move',
+          lat: newLat,
+          lng: newLng,
+          heading,
+          isMoving: false,
+        });
+      }, 140);
+
+      // Immediately persist to localStorage
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {}
+
+      // Debounced sync with server database
+      if (syncPosTimerRef.current) clearTimeout(syncPosTimerRef.current);
+      syncPosTimerRef.current = setTimeout(() => {
+        const token = localStorage.getItem(AUTH_TOKEN_KEY);
+        if (token) {
+          fetch('/api/player/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              profile: {
+                location: { lat: newLat, lng: newLng },
+              },
+            }),
+          }).catch(() => {});
+        }
+      }, 1000);
+
+      return updated;
     });
-  }, [constructionBlocks]);
+  }, [constructionBlocks, sendWsMessage]);
 
   // Return character to real physical GPS coordinate position
   const returnToGps = useCallback(() => {
@@ -1600,11 +2124,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : null
         );
 
+        // Notify server and all nearby players about node harvest damage & depletion
+        sendWsMessage({
+          type: 'harvest_node',
+          nodeId: node.id,
+          damage: 35,
+        });
+
         sound.playCoins();
         showToast(`Coletado com sucesso! +${node.xpReward} XP [${dropsSummary.join(', ')}]`);
       }
     }, intervalTime);
-  }, [user, showToast, addItemToInventory, awardXp]);
+  }, [user, showToast, addItemToInventory, awardXp, sendWsMessage]);
 
   const cancelGathering = useCallback(() => {
     if (gatherTimerRef.current) clearInterval(gatherTimerRef.current);
@@ -2081,6 +2612,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setDinos((prev) => prev.map((d) => (d.id === dinoId ? deadDino : d)));
         setSelectedDino(deadDino);
+
+        // Sync damage & death to server and nearby players
+        sendWsMessage({
+          type: 'damage_dino',
+          dinoId,
+          damage,
+        });
       } else {
         // Dino damaged & triggered aggro/flee
         sound.playDinoRoar();
@@ -2095,9 +2633,16 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
         );
         showToast(`⚔️ Você desferiu ${damage} de dano em ${config.name}!`);
+
+        // Sync damage to server and nearby players
+        sendWsMessage({
+          type: 'damage_dino',
+          dinoId,
+          damage,
+        });
       }
     },
-    [user, dinos, respawnInvisibilityRemaining, awardXp, showToast]
+    [user, dinos, respawnInvisibilityRemaining, awardXp, showToast, sendWsMessage]
   );
 
   const harvestDinoCarcass = useCallback(
@@ -2191,39 +2736,35 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const config = ARK_ISLAND_DINOSAURS[target.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
       const torporApplied = Math.round(35 + Math.random() * 25);
-      const newTorpor = target.torpor + torporApplied;
+      const newTorpor = Math.min(target.maxTorpor || 100, target.torpor + torporApplied);
       sound.playTranquilizer();
 
-      if (newTorpor >= (target.maxTorpor || 100) * 0.75) {
-        // Dinosaur knocked unconscious / sleeping!
+      const isNowUnconscious = newTorpor >= (target.maxTorpor || 100) * 0.75;
+      const updatedDino: LiveDinosaur = {
+        ...target,
+        torpor: newTorpor,
+        isUnconscious: isNowUnconscious || target.isUnconscious,
+        state: isNowUnconscious ? 'sleeping' : (config.diet === 'herbivore' ? 'fleeing' : 'attacking'),
+        currentSpeed: isNowUnconscious ? 0 : target.currentSpeed,
+      };
+
+      setDinos((prev) => prev.map((d) => (d.id === dinoId ? updatedDino : d)));
+      setSelectedDino(updatedDino);
+
+      if (isNowUnconscious && !target.isUnconscious) {
         sound.playLevelUp();
         showToast(`💤 ${config.name} desmaiou e está dormindo no chão! (Torpor > 75%). Pronto para ser domesticado.`);
-        
-        const unconsciousDino: LiveDinosaur = {
-          ...target,
-          torpor: Math.min(target.maxTorpor || 100, newTorpor),
-          isUnconscious: true,
-          state: 'sleeping',
-          currentSpeed: 0,
-        };
-
-        setDinos((prev) => prev.map((d) => (d.id === dinoId ? unconsciousDino : d)));
-        setSelectedDino(unconsciousDino);
       } else {
         showToast(`🎯 Dardo sedativo aplicado (+${torporApplied} Torpor em ${config.name})!`);
-        setDinos((prev) =>
-          prev.map((d) => {
-            if (d.id !== dinoId) return d;
-            return {
-              ...d,
-              torpor: newTorpor,
-              state: config.diet === 'herbivore' ? 'fleeing' : 'attacking',
-            };
-          })
-        );
       }
+
+      sendWsMessage({
+        type: 'tranquilize_dino',
+        dinoId,
+        torporDamage: torporApplied,
+      });
     },
-    [user, dinos, respawnInvisibilityRemaining, showToast]
+    [user, dinos, respawnInvisibilityRemaining, showToast, sendWsMessage]
   );
 
   // Feed unconscious dinosaur to build taming inventory (ARK Style Taming)
@@ -2249,6 +2790,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       removeItemFromInventory(itemId, quantity);
 
       // Add to dino taming inventory
+      let updatedInv: any[] = [];
+      let updatedDinoObj: LiveDinosaur | null = null;
       setDinos((prev) =>
         prev.map((d) => {
           if (d.id !== dinoId) return d;
@@ -2264,17 +2807,30 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
               quantity,
             });
           }
-          return {
+          updatedInv = currentInv;
+          updatedDinoObj = {
             ...d,
             tamingInventory: currentInv,
           };
+          return updatedDinoObj;
         })
       );
+
+      if (updatedDinoObj) {
+        setSelectedDino(updatedDinoObj);
+      }
+
+      // Sync via WebSocket immediately
+      sendWsMessage({
+        type: 'update_dino',
+        dinoId,
+        updates: { tamingInventory: updatedInv },
+      });
 
       sound.playCook();
       showToast(`🥩 Adicionado ${quantity}x ${itemInfo.name} ao inventário de domesticação!`, 'taming');
     },
-    [user, dinos, removeItemFromInventory, showToast]
+    [user, dinos, removeItemFromInventory, showToast, sendWsMessage]
   );
 
   // Administer Narcotic / Sedative to keep unconscious dino asleep
@@ -2297,21 +2853,25 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Boost torpor
       const torporGain = (itemId === 'narcotic' ? 50 : 15) * quantity;
-      setDinos((prev) =>
-        prev.map((d) => {
-          if (d.id !== dinoId) return d;
-          const newTorpor = Math.min(d.maxTorpor || 100, d.torpor + torporGain);
-          return {
-            ...d,
-            torpor: newTorpor,
-          };
-        })
-      );
+      const newTorporVal = Math.min(target.maxTorpor || 100, target.torpor + torporGain);
+      const updatedDinoObj: LiveDinosaur = {
+        ...target,
+        torpor: newTorporVal,
+      };
+
+      setDinos((prev) => prev.map((d) => (d.id === dinoId ? updatedDinoObj : d)));
+      setSelectedDino(updatedDinoObj);
+
+      sendWsMessage({
+        type: 'update_dino',
+        dinoId,
+        updates: { torpor: newTorporVal },
+      });
 
       sound.playTranquilizer();
       showToast(`💤 Sedativo administrado (+${torporGain} Torpor)! O dinossauro permanecerá dormindo.`, 'taming');
     },
-    [user, dinos, removeItemFromInventory, showToast]
+    [user, dinos, removeItemFromInventory, showToast, sendWsMessage]
   );
 
   const tameDino = useCallback(
@@ -2352,11 +2912,16 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       awardXp('hunting', 450);
       awardXp('combat', 350);
 
-      // Remove from wild scene
+      // Remove from wild scene and server via WS
+      sendWsMessage({
+        type: 'remove_dino',
+        dinoId,
+      });
+
       setDinos((prev) => prev.filter((d) => d.id !== dinoId));
       setSelectedDino(null);
     },
-    [user, dinos, respawnInvisibilityRemaining, addItemToInventory, awardXp, showToast]
+    [user, dinos, respawnInvisibilityRemaining, addItemToInventory, awardXp, showToast, sendWsMessage]
   );
 
   // Send companion to harvest a specific natural resource node with size-based reach
@@ -2778,6 +3343,223 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [activeCompanion, showToast]
   );
 
+  // Player-to-Player Interaction Callbacks
+  const selectPlayer = useCallback((player: OnlinePlayer | null) => {
+    setSelectedPlayer(player);
+  }, []);
+
+  const startDuelChallenge = useCallback((targetPlayerId: string) => {
+    if (!user) return;
+    const target = nearbyPlayers.find((p) => p.playerId === targetPlayerId);
+    if (!target) {
+      showToast('Jogador não encontrado nas redondezas para duelo.');
+      return;
+    }
+    setDuelSession({
+      targetPlayerId: target.playerId,
+      targetUsername: target.username,
+      status: 'pending_outgoing',
+      myHp: user.hp,
+      myMaxHp: user.maxHp,
+      opponentHp: 100,
+      opponentMaxHp: 100,
+    });
+    sendWsMessage({
+      type: 'duel_request',
+      targetPlayerId: target.playerId,
+    });
+    showToast(`⚔️ Desafio de duelo enviado para ${target.username}!`);
+  }, [user, nearbyPlayers, sendWsMessage, showToast]);
+
+  const respondToDuel = useCallback((accepted: boolean) => {
+    if (!duelSession) return;
+    sendWsMessage({
+      type: 'duel_response',
+      targetPlayerId: duelSession.targetPlayerId,
+      accepted,
+    });
+    if (accepted) {
+      setDuelSession((prev) => prev ? { ...prev, status: 'active', startedAt: Date.now() } : null);
+      showToast(`⚔️ Você aceitou o duelo contra ${duelSession.targetUsername}!`);
+      sound.playSlash();
+    } else {
+      setDuelSession(null);
+      showToast('Duelo recusado.');
+    }
+  }, [duelSession, sendWsMessage, showToast]);
+
+  const attackInDuel = useCallback(() => {
+    if (!user || !duelSession || duelSession.status !== 'active') return;
+    const combatLvl = user.skills.combat?.level || 1;
+    const weaponDmg = user.equipment?.weapon?.stats?.attack || 15;
+    const damage = Math.max(8, Math.round((weaponDmg + combatLvl * 2) * (0.8 + Math.random() * 0.4)));
+    sound.playSlash();
+
+    const newOppHp = Math.max(0, duelSession.opponentHp - damage);
+    sendWsMessage({
+      type: 'duel_action',
+      targetPlayerId: duelSession.targetPlayerId,
+      damage,
+    });
+
+    if (newOppHp <= 0) {
+      sendWsMessage({
+        type: 'duel_end',
+        targetPlayerId: duelSession.targetPlayerId,
+        winnerId: user.uid,
+      });
+      sound.playLevelUp();
+      showToast(`🏆 Vitória no duelo contra ${duelSession.targetUsername}!`);
+      awardXp('combat', 180);
+      setDuelSession((prev) => prev ? { ...prev, opponentHp: 0, status: 'finished', winnerId: user.uid } : null);
+    } else {
+      setDuelSession((prev) => prev ? { ...prev, opponentHp: newOppHp } : null);
+      showToast(`⚔️ Você desferiu ${damage} de dano em ${duelSession.targetUsername}!`);
+    }
+  }, [user, duelSession, sendWsMessage, awardXp, showToast]);
+
+  const forfeitDuel = useCallback(() => {
+    if (!duelSession) return;
+    sendWsMessage({
+      type: 'duel_end',
+      targetPlayerId: duelSession.targetPlayerId,
+      winnerId: duelSession.targetPlayerId,
+    });
+    setDuelSession(null);
+    showToast('Você desistiu do duelo.');
+  }, [duelSession, sendWsMessage, showToast]);
+
+  const inviteToParty = useCallback((targetPlayerId: string) => {
+    const target = nearbyPlayers.find((p) => p.playerId === targetPlayerId);
+    if (!target) return;
+    sendWsMessage({
+      type: 'party_invite',
+      targetPlayerId,
+    });
+    showToast(`🛡️ Convite de grupo enviado para ${target.username}!`);
+  }, [nearbyPlayers, sendWsMessage, showToast]);
+
+  const respondToParty = useCallback((accepted: boolean) => {
+    if (!selectedPlayer) return;
+    sendWsMessage({
+      type: 'party_response',
+      targetPlayerId: selectedPlayer.playerId,
+      accepted,
+    });
+    if (accepted && user) {
+      setParty((prev) => [
+        ...prev,
+        {
+          playerId: selectedPlayer.playerId,
+          username: selectedPlayer.username,
+          avatarUrl: selectedPlayer.avatarUrl,
+          combatLevel: selectedPlayer.combatLevel,
+          lat: selectedPlayer.lat,
+          lng: selectedPlayer.lng,
+          isLeader: false,
+        },
+      ]);
+      showToast(`🛡️ Você entrou no grupo com ${selectedPlayer.username}!`);
+    }
+  }, [selectedPlayer, user, sendWsMessage, showToast]);
+
+  const leaveParty = useCallback(() => {
+    setParty([]);
+    showToast('Você saiu do grupo.');
+  }, [showToast]);
+
+  const startTrade = useCallback((targetPlayerId: string) => {
+    const target = nearbyPlayers.find((p) => p.playerId === targetPlayerId);
+    if (!target) return;
+    setTradeSession({
+      targetPlayerId,
+      targetUsername: target.username,
+      status: 'pending_outgoing',
+      myItems: [],
+      myGold: 0,
+      myConfirmed: false,
+      opponentItems: [],
+      opponentGold: 0,
+      opponentConfirmed: false,
+    });
+    sendWsMessage({
+      type: 'trade_request',
+      targetPlayerId,
+    });
+    showToast(`💰 Proposta de negociação enviada para ${target.username}!`);
+  }, [nearbyPlayers, sendWsMessage, showToast]);
+
+  const respondToTrade = useCallback((accepted: boolean) => {
+    if (!tradeSession) return;
+    sendWsMessage({
+      type: 'trade_response',
+      targetPlayerId: tradeSession.targetPlayerId,
+      accepted,
+    });
+    if (accepted) {
+      setTradeSession((prev) => prev ? { ...prev, status: 'active' } : null);
+      showToast(`💰 Negociação iniciada com ${tradeSession.targetUsername}!`);
+    } else {
+      setTradeSession(null);
+      showToast('Negociação recusada.');
+    }
+  }, [tradeSession, sendWsMessage, showToast]);
+
+  const addItemToTrade = useCallback((item: GameItem, quantity: number) => {
+    if (!tradeSession || tradeSession.status !== 'active') return;
+    setTradeSession((prev) => {
+      if (!prev) return null;
+      const updated = [...prev.myItems, { item, quantity }];
+      sendWsMessage({
+        type: 'trade_update',
+        targetPlayerId: prev.targetPlayerId,
+        myItems: updated,
+        myGold: prev.myGold,
+      });
+      return { ...prev, myItems: updated, myConfirmed: false };
+    });
+  }, [tradeSession, sendWsMessage]);
+
+  const confirmTrade = useCallback(() => {
+    if (!tradeSession || tradeSession.status !== 'active') return;
+    setTradeSession((prev) => {
+      if (!prev) return null;
+      sendWsMessage({
+        type: 'trade_confirm',
+        targetPlayerId: prev.targetPlayerId,
+      });
+      showToast('Você confirmou a troca! Aguardando o parceiro...');
+      return { ...prev, myConfirmed: true };
+    });
+  }, [tradeSession, sendWsMessage, showToast]);
+
+  const cancelTrade = useCallback(() => {
+    if (tradeSession) {
+      sendWsMessage({
+        type: 'trade_cancel',
+        targetPlayerId: tradeSession.targetPlayerId,
+      });
+      setTradeSession(null);
+      showToast('Negociação cancelada.');
+    }
+  }, [tradeSession, sendWsMessage, showToast]);
+
+  const sendPlayerEmote = useCallback((emote: string) => {
+    sendWsMessage({
+      type: 'player_emote',
+      emote,
+    });
+  }, [sendWsMessage]);
+
+  const sendChatMessageRealtime = useCallback((text: string, category: string = 'player', targetPlayerId?: string) => {
+    sendWsMessage({
+      type: 'chat_message',
+      text,
+      category,
+      targetPlayerId,
+    });
+  }, [sendWsMessage]);
+
   return (
     <GameContext.Provider
       value={{
@@ -2883,6 +3665,31 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         startRaid,
         joinRaid,
         refreshCommunityData,
+        nearbyPlayers,
+        selectedPlayer,
+        selectPlayer,
+        duelSession,
+        startDuelChallenge,
+        respondToDuel,
+        attackInDuel,
+        forfeitDuel,
+        party,
+        inviteToParty,
+        respondToParty,
+        leaveParty,
+        tradeSession,
+        startTrade,
+        respondToTrade,
+        addItemToTrade,
+        confirmTrade,
+        cancelTrade,
+        sendPlayerEmote,
+        sendChatMessageRealtime,
+        registerAccount,
+        loginAccount,
+        isLocationModalOpen,
+        setIsLocationModalOpen,
+        resolveUserInitialLocation,
       }}
     >
       {children}

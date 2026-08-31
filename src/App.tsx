@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { GameProvider, useGame } from './context/GameContext';
-import { GoogleLoginScreen } from './components/Auth/GoogleLoginScreen';
+import { AuthScreen } from './components/Auth/AuthScreen';
+import { LocationPermissionModal } from './components/Auth/LocationPermissionModal';
+import { NearbyPlayersHUD } from './components/Navigation/NearbyPlayersHUD';
 import { GameNavBar, GameTab } from './components/Navigation/GameNavBar';
 import { GameMap } from './components/Map/GameMap';
 import { ThreeWorldScene } from './components/ThreeCanvas/ThreeWorldScene';
@@ -20,6 +22,8 @@ import { CompanionModal } from './components/Dinosaur/CompanionModal';
 import { CompanionQuickHUD } from './components/Dinosaur/CompanionQuickHUD';
 import { StealthHUD } from './components/Navigation/StealthHUD';
 import { RespawnModal } from './components/Modals/RespawnModal';
+import { PlayerInteractionModal } from './components/Navigation/PlayerInteractionModal';
+import { DuelPromptModal } from './components/Navigation/DuelPromptModal';
 
 const GameContainer: React.FC = () => {
   const {
@@ -56,6 +60,8 @@ const GameContainer: React.FC = () => {
     renameCompanion,
     mountCompanion,
     dismountCompanion,
+    isLocationModalOpen,
+    resolveUserInitialLocation,
   } = useGame();
   const [activeTab, setActiveTab] = useState<GameTab>('map');
   const [dismissGpsPrompt, setDismissGpsPrompt] = useState(false);
@@ -68,7 +74,7 @@ const GameContainer: React.FC = () => {
   }, [hasMovedVirtually]);
 
   if (!user) {
-    return <GoogleLoginScreen />;
+    return <AuthScreen />;
   }
 
   return (
@@ -142,6 +148,15 @@ const GameContainer: React.FC = () => {
       {/* Stealth Skill HUD & Post-Death Invisibility Countdown Indicator */}
       {activeTab === 'map' && <StealthHUD />}
 
+      {/* Online Multiplayer Nearby Players HUD */}
+      {activeTab === 'map' && <NearbyPlayersHUD />}
+
+      {/* First-time / GPS Permission & IP Fallback Modal */}
+      <LocationPermissionModal
+        isOpen={isLocationModalOpen}
+        onLocationResolved={resolveUserInitialLocation}
+      />
+
 
       {/* Ask to return to real location if player moved virtually */}
       {hasMovedVirtually && realGpsCoord && !dismissGpsPrompt && (
@@ -192,6 +207,8 @@ const GameContainer: React.FC = () => {
       {selectedDungeon && <DungeonEntryCard />}
       {activeDungeon && <DungeonModal />}
       <RespawnModal />
+      <PlayerInteractionModal />
+      <DuelPromptModal />
       {activeTab === 'map' && <OSRSGameChatBox />}
 
       {/* Dinosaur Interaction & ARK Dossier Modals */}

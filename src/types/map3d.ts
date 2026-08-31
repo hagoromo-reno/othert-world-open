@@ -50,11 +50,32 @@ export interface MapBuildingPolygon {
   height: number; // in meters
 }
 
+export interface MapElevationSample {
+  lat: number;
+  lng: number;
+  elevationMeters: number;
+}
+
+export type GeographicZoneType = 'valley' | 'dense_forest' | 'desert' | 'highland';
+
+export interface MapGeographicZone {
+  id: string;
+  type: GeographicZoneType;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  elevationMeters?: number;
+  slope?: number;
+  source: 'elevation' | 'osm' | 'procedural';
+}
+
 export interface MapFeatureSet {
   roads: MapRoadSegment[];
   terrains: MapTerrainPolygon[];
   buildings?: MapBuildingPolygon[];
   commercialPOIs?: { id: string; name: string; type: string; lat: number; lng: number; rating: number }[];
+  elevationSamples?: MapElevationSample[];
+  geographicZones?: MapGeographicZone[];
   centerLat: number;
   centerLng: number;
   radiusMeters: number;

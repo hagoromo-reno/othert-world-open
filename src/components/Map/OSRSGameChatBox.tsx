@@ -3,7 +3,7 @@ import { MessageSquare, ChevronUp, ChevronDown, Trash2, Globe, Shield, Sparkles,
 import { useGame } from '../../context/GameContext';
 
 export const OSRSGameChatBox: React.FC = () => {
-  const { chatLogs, addChatMessage, user } = useGame();
+  const { chatLogs, addChatMessage, sendChatMessageRealtime, user } = useGame();
   const [isOpen, setIsOpen] = useState(true);
   const [filter, setFilter] = useState<'all' | 'game' | 'combat' | 'taming'>('all');
   const [inputMsg, setInputMsg] = useState('');
@@ -15,12 +15,9 @@ export const OSRSGameChatBox: React.FC = () => {
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (inputMsg.trim()) {
-      addChatMessage({
-        sender: user?.displayName || 'Você',
-        text: inputMsg.trim(),
-        category: 'player',
-      });
+    const text = inputMsg.trim();
+    if (text) {
+      sendChatMessageRealtime(text, 'player');
       setInputMsg('');
     }
   };

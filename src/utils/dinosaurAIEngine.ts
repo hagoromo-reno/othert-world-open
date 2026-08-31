@@ -12,6 +12,84 @@ import { getBiomeAtLocation, getDistanceMeters } from './gameMath';
 
 // Approximate meters per degree latitude/longitude
 const METERS_PER_DEG_LAT = 111320;
+export const WILD_DINO_MIN_POPULATION = 7;
+export const WILD_DINO_MAX_POPULATION = 9;
+export const WILD_DINO_MAX_LEVEL = 120;
+export const WILD_DINO_LEVEL_INTERVAL_MS = 2 * 60 * 1000;
+export const WILD_DINO_MAX_LEVEL_DWELL_MS = 10 * 60 * 1000;
+
+export function advanceDinosaurLifecycle(
+  dinos: LiveDinosaur[],
+  serverNow: number = Date.now()
+): { dinos: LiveDinosaur[]; recycledCount: number; leveledCount: number } {
+  let recycledCount = 0;
+  let leveledCount = 0;
+  const evolved = dinos.flatMap((dino): LiveDinosaur[] => {
+    if (dino.isTamed || dino.isDead || dino.isUnconscious) return [dino];
+    const serverBornAt = dino.serverBornAt || serverNow;
+    const birthLevel = dino.birthLevel || dino.level;
+    const earnedLevels = Math.max(0, Math.floor((serverNow - serverBornAt) / WILD_DINO_LEVEL_INTERVAL_MS));
+    const level = Math.min(WILD_DINO_MAX_LEVEL, birthLevel + earnedLevels);
+    const maxLevelReachedAt = level >= WILD_DINO_MAX_LEVEL
+      ? dino.maxLevelReachedAt || serverBornAt + (WILD_DINO_MAX_LEVEL - birthLevel) * WILD_DINO_LEVEL_INTERVAL_MS
+      : undefined;
+    const recycleAt = maxLevelReachedAt
+      ? dino.recycleAt || maxLevelReachedAt + WILD_DINO_MAX_LEVEL_DWELL_MS
+      : undefined;
+    if (recycleAt && serverNow >= recycleAt) {
+      recycledCount += 1;
+      return [];
+    }
+
+    if (level > dino.level) leveledCount += 1;
+    const config = ARK_ISLAND_DINOSAURS[dino.speciesId] || ARK_ISLAND_DINOSAURS.parasaur;
+    const levelMultiplier = 1 + (level - 1) * 0.04;
+    const maxHp = Math.round(config.baseHp * levelMultiplier);
+    const hpRatio = dino.maxHp > 0 ? dino.hp / dino.maxHp : 1;
+    const lifeStage = level >= WILD_DINO_MAX_LEVEL
+      ? 'elder'
+      : level >= 90
+      ? 'veteran'
+      : level >= 60
+      ? 'mature'
+      : 'adult';
+    return [{
+      ...dino,
+      level,
+      hp: Math.max(1, Math.round(maxHp * hpRatio)),
+      maxHp,
+      maxTorpor: config.torporThreshold * levelMultiplier,
+      birthLevel,
+      serverBornAt,
+      lastLevelUpAt: level > dino.level ? serverNow : dino.lastLevelUpAt,
+      maxLevelReachedAt,
+      recycleAt,
+      lifeStage,
+    }];
+  });
+  return { dinos: evolved, recycledCount, leveledCount };
+}
+
+function limitWildPopulation(dinos: LiveDinosaur[], maximum: number): LiveDinosaur[] {
+  const protectedDinos = dinos.filter(
+    (dino) =>
+      dino.isTamed ||
+      dino.isUnconscious ||
+      (dino.tameProgress && dino.tameProgress > 0) ||
+      (dino.tamingInventory && dino.tamingInventory.length > 0)
+  );
+  const wild = dinos
+    .filter(
+      (dino) =>
+        !dino.isTamed &&
+        !dino.isUnconscious &&
+        !(dino.tameProgress && dino.tameProgress > 0) &&
+        !(dino.tamingInventory && dino.tamingInventory.length > 0)
+    )
+    .sort((a, b) => Number(a.isDead) - Number(b.isDead) || b.level - a.level || a.spawnTime - b.spawnTime)
+    .slice(0, maximum);
+  return [...protectedDinos, ...wild];
+}
 
 function getMetersPerDegLng(lat: number): number {
   return 111320 * Math.cos((lat * Math.PI) / 180 || 1);
@@ -142,7 +220,7 @@ export function getDinoKinematics(species: DinoSpeciesConfig): DinoKinematics {
   }
 }
 
-// Generate a balanced, non-overcrowded wild dinosaur population (14-18 total creatures)
+// Generate a sparse, higher-quality wild population (7-9 living creatures).
 export function generateWildDinosaurs(
   centerLat: number,
   centerLng: number,
@@ -154,14 +232,13 @@ export function generateWildDinosaurs(
   const herds: DinoHerd[] = [];
 
   // Filter out dinos that wandered beyond sector radius (> 700m)
-  const currentFiltered = resultDinos.filter((d) => {
+  const currentFiltered = limitWildPopulation(resultDinos.filter((d) => {
     return getDistanceMeters(centerLat, centerLng, d.lat, d.lng) <= 700;
-  });
+  }), WILD_DINO_MAX_POPULATION);
   resultDinos.length = 0;
   resultDinos.push(...currentFiltered);
 
-  // Ideal target population: between 14 and 18 dinos
-  if (resultDinos.length >= 16) {
+  if (resultDinos.filter((dino) => !dino.isTamed && !dino.isDead).length >= WILD_DINO_MAX_POPULATION) {
     // Preserve any existing herd structures
     const existingHerdsMap = new Map<string, DinoHerd>();
     resultDinos.forEach((d) => {
@@ -191,6 +268,9 @@ export function generateWildDinosaurs(
   // Extract OSM feature polygons for natural habitat placement
   const forestPockets: { lat: number; lng: number }[] = [];
   const waterPockets: { lat: number; lng: number }[] = [];
+  const valleyPockets: { lat: number; lng: number }[] = [];
+  const highlandPockets: { lat: number; lng: number }[] = [];
+  const desertPockets: { lat: number; lng: number }[] = [];
 
   if (features && features.terrains) {
     features.terrains.forEach((t: any) => {
@@ -204,8 +284,18 @@ export function generateWildDinosaurs(
       }
     });
   }
+  features?.geographicZones?.forEach((zone: any) => {
+    const point = { lat: zone.lat, lng: zone.lng };
+    if (zone.type === 'dense_forest') forestPockets.push(point);
+    else if (zone.type === 'valley') valleyPockets.push(point);
+    else if (zone.type === 'highland') highlandPockets.push(point);
+    else if (zone.type === 'desert') desertPockets.push(point);
+  });
 
   const baseBiome = getBiomeAtLocation(centerLat, centerLng);
+  const apexSpecies = baseBiome === 'coastal_shallows' || baseBiome === 'swamp_marsh'
+    ? ARK_ISLAND_DINOSAURS.spino
+    : ARK_ISLAND_DINOSAURS.t_rex;
 
   // Defined species distribution with small family pairs and solitary creatures
   const spawnDistribution: Array<{
@@ -214,25 +304,19 @@ export function generateWildDinosaurs(
     social: 'herd' | 'pack' | 'solo';
     sectorQuadrant?: number; // 0, 1, 2, 3 to separate apex predators
   }> = [
-    // Herbivore Herds / Pairs
-    { species: ARK_ISLAND_DINOSAURS.parasaur, count: 2, social: 'herd' },
+    // A few meaningful herbivores instead of many low-level fillers
     { species: ARK_ISLAND_DINOSAURS.trike, count: 2, social: 'herd' },
-    { species: ARK_ISLAND_DINOSAURS.dodo, count: 2, social: 'herd' },
     { species: ARK_ISLAND_DINOSAURS.stego, count: 1, social: 'solo' },
     { species: ARK_ISLAND_DINOSAURS.bronto, count: 1, social: 'solo' },
-    { species: ARK_ISLAND_DINOSAURS.ankylosaurus, count: 1, social: 'solo' },
 
-    // Pack Hunters & Mid Carnivores
+    // One compact hunting pack and one mid-sized territorial carnivore
     { species: ARK_ISLAND_DINOSAURS.raptor, count: 2, social: 'pack' },
-    { species: ARK_ISLAND_DINOSAURS.dilophosaurus, count: 1, social: 'solo' },
     { species: ARK_ISLAND_DINOSAURS.carno, count: 1, social: 'solo', sectorQuadrant: 1 },
 
-    // Apex Solitary (Spread in opposite quadrants)
-    { species: ARK_ISLAND_DINOSAURS.t_rex, count: 1, social: 'solo', sectorQuadrant: 2 },
-    { species: ARK_ISLAND_DINOSAURS.spino, count: 1, social: 'solo', sectorQuadrant: 3 },
+    // A single apex adapted to the dominant regional biome
+    { species: apexSpecies, count: 1, social: 'solo', sectorQuadrant: 2 },
 
-    // Pterosaurs
-    { species: ARK_ISLAND_DINOSAURS.pteranodon, count: 2, social: 'solo' },
+    { species: ARK_ISLAND_DINOSAURS.pteranodon, count: 1, social: 'solo' },
   ];
 
   let spawnIdx = resultDinos.length + 1;
@@ -244,7 +328,10 @@ export function generateWildDinosaurs(
     isLeader?: boolean
   ): LiveDinosaur => {
     const kinematics = getDinoKinematics(species);
-    const level = Math.floor(Math.random() * 40) + 5;
+    const eliteRoll = Math.random();
+    const level = eliteRoll > 0.88
+      ? Math.floor(Math.random() * 21) + 75
+      : Math.floor(Math.random() * 46) + 25;
     const levelMult = 1 + (level - 1) * 0.04;
     const hp = Math.round(species.baseHp * levelMult);
     const id = `wild_${species.id}_${Date.now()}_${spawnIdx++}`;
@@ -280,6 +367,10 @@ export function generateWildDinosaurs(
       lastRoarTime: 0,
       lastAttackTime: 0,
       spawnTime: Date.now(),
+      birthLevel: level,
+      serverBornAt: Date.now(),
+      lastLevelUpAt: Date.now(),
+      lifeStage: level >= 90 ? 'veteran' : level >= 60 ? 'mature' : 'adult',
       isTamed: false,
       tameProgress: 0,
       primaryColor: species.primaryColor,
@@ -300,13 +391,10 @@ export function generateWildDinosaurs(
     let anchorLat = centerLat;
     let anchorLng = centerLng;
 
-    if (sectorQuadrant !== undefined) {
-      // Place in specific quadrant ~90-180m away from player
-      const baseAngle = sectorQuadrant * (Math.PI / 2) + Math.PI / 4;
-      const dist = 90 + Math.random() * 80;
-      const delta = metersToGeoDelta(Math.cos(baseAngle) * dist, Math.sin(baseAngle) * dist, centerLat);
-      anchorLat = centerLat + delta.dLat;
-      anchorLng = centerLng + delta.dLng;
+    if (species.habitats.includes('mountain') && highlandPockets.length > 0) {
+      const p = highlandPockets[Math.floor(Math.random() * highlandPockets.length)];
+      anchorLat = p.lat;
+      anchorLng = p.lng;
     } else if (species.habitats.includes('waterway') && waterPockets.length > 0) {
       const p = waterPockets[Math.floor(Math.random() * waterPockets.length)];
       anchorLat = p.lat;
@@ -315,6 +403,24 @@ export function generateWildDinosaurs(
       const p = forestPockets[Math.floor(Math.random() * forestPockets.length)];
       anchorLat = p.lat;
       anchorLng = p.lng;
+    } else if (species.habitats.includes('grassland') && valleyPockets.length > 0) {
+      const p = valleyPockets[Math.floor(Math.random() * valleyPockets.length)];
+      anchorLat = p.lat;
+      anchorLng = p.lng;
+    } else if (
+      desertPockets.length > 0 &&
+      (species.habitats.includes('desert') || species.habitats.includes('beach'))
+    ) {
+      const p = desertPockets[Math.floor(Math.random() * desertPockets.length)];
+      anchorLat = p.lat;
+      anchorLng = p.lng;
+    } else if (sectorQuadrant !== undefined) {
+      // Place in specific quadrant ~90-180m away from player
+      const baseAngle = sectorQuadrant * (Math.PI / 2) + Math.PI / 4;
+      const dist = 90 + Math.random() * 80;
+      const delta = metersToGeoDelta(Math.cos(baseAngle) * dist, Math.sin(baseAngle) * dist, centerLat);
+      anchorLat = centerLat + delta.dLat;
+      anchorLng = centerLng + delta.dLng;
     } else {
       const angle = Math.random() * Math.PI * 2;
       const dist = 25 + Math.random() * (radiusMeters - 60);
@@ -359,15 +465,18 @@ export function generateWildDinosaurs(
       // Solitary creature
       for (let i = 0; i < toSpawn; i++) {
         const angle = Math.random() * Math.PI * 2;
-        const dist = 30 + Math.random() * (radiusMeters - 50);
-        const delta = metersToGeoDelta(Math.cos(angle) * dist, Math.sin(angle) * dist, centerLat);
-        const dino = createLiveDino(species, centerLat + delta.dLat, centerLng + delta.dLng);
+        const hasGeographicAnchor = anchorLat !== centerLat || anchorLng !== centerLng;
+        const dist = hasGeographicAnchor
+          ? 8 + Math.random() * 24
+          : 30 + Math.random() * (radiusMeters - 50);
+        const delta = metersToGeoDelta(Math.cos(angle) * dist, Math.sin(angle) * dist, anchorLat);
+        const dino = createLiveDino(species, anchorLat + delta.dLat, anchorLng + delta.dLng);
         resultDinos.push(dino);
       }
     }
   });
 
-  return { dinos: resultDinos, herds };
+  return { dinos: limitWildPopulation(resultDinos, WILD_DINO_MAX_POPULATION), herds };
 }
 
 // =========================================================================
@@ -732,19 +841,27 @@ export function replenishWildDinosaurs(
   currentHerds: DinoHerd[] = [],
   centerLat: number,
   centerLng: number,
-  minLivingCount: number = 14,
-  maxLivingCount: number = 18
+  minLivingCount: number = WILD_DINO_MIN_POPULATION,
+  maxLivingCount: number = WILD_DINO_MAX_POPULATION,
+  serverNow: number = Date.now(),
+  features?: MapFeatureSet | null
 ): { dinos: LiveDinosaur[]; herds: DinoHerd[] } {
-  const safeDinos = Array.isArray(currentDinos) ? currentDinos : [];
+  const safeDinos = advanceDinosaurLifecycle(
+    Array.isArray(currentDinos) ? currentDinos : [],
+    serverNow
+  ).dinos;
   const safeHerds = Array.isArray(currentHerds) ? currentHerds : [];
 
   const livingDinos = safeDinos.filter((d) => !d.isDead && d.hp > 0 && !d.isTamed);
+  if (livingDinos.length > maxLivingCount) {
+    return { dinos: limitWildPopulation(safeDinos, maxLivingCount), herds: safeHerds };
+  }
   if (livingDinos.length >= minLivingCount) {
     return { dinos: safeDinos, herds: safeHerds };
   }
 
   // Generate new wild dinos to reach target population
-  const fresh = generateWildDinosaurs(centerLat, centerLng, 450, safeDinos);
+  const fresh = generateWildDinosaurs(centerLat, centerLng, 450, safeDinos, features || undefined);
   return fresh;
 }
 
