@@ -4,6 +4,13 @@ import { BiomeType } from '../types/game';
 import { DinoSpeciesConfig, LiveDinosaur } from '../types/dinosaur';
 import { getDinoKinematics, DinoKinematics } from './dinosaurAIEngine';
 import { getTerrainElevationAt, METER_SCALE } from './threeMapMeshGenerator';
+import {
+  dinoAssetManager,
+  getSpeciesBaseArchetype,
+  DinoAnimatedInstance,
+  getDinoGrowthFactor,
+  DinoVitalState,
+} from './dinosaurModelManager';
 
 export interface Dinosaur3DModel {
   group: THREE.Group;
@@ -12,10 +19,37 @@ export interface Dinosaur3DModel {
   kinematics: DinoKinematics;
   targetPos: THREE.Vector3;
   targetRotY: number;
+  animatedInstance?: DinoAnimatedInstance | null;
   animate: (time: number, delta: number, biome?: BiomeType) => void;
   updateStats: (dino: LiveDinosaur) => void;
+  flashHit: (isTorpor?: boolean) => void;
   rebase: (deltaX: number, deltaZ: number) => void;
   dispose: () => void;
+}
+
+export function getDinoPhysicalRadius(speciesId: string, scale: number = 1.0): number {
+  const config = ARK_ISLAND_DINOSAURS[speciesId];
+  if (!config) return 2.8 * scale;
+  if (config.archetype === 'sauropod' || config.id === 'bronto') {
+    return 9.2; // 9.2m radius (~18.4m body length clearance for colossal sauropods)
+  }
+  if (config.id === 'giga' || config.id === 'spino' || config.id === 't_rex') {
+    return 5.2; // 5.2m radius for apex predators
+  }
+  if (
+    config.archetype === 'theropod_large' ||
+    config.id === 'mammoth' ||
+    config.id === 'quetzal'
+  ) {
+    return 4.2;
+  }
+  if (config.id === 'stego' || config.id === 'trike' || config.id === 'ankylosaurus' || config.id === 'carno') {
+    return 3.5;
+  }
+  if (config.archetype === 'avian_small' || config.id === 'dodo' || config.id === 'dilophosaurus') {
+    return 1.4;
+  }
+  return 2.6;
 }
 
 function createMat(color: string | number, roughness = 0.7, metalness = 0.05): THREE.MeshStandardMaterial {
@@ -32,7 +66,7 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
   const group = new THREE.Group();
   group.name = `dino_${dino.id}`;
 
-  const scale = (dino.scale || 1.0) * (config.scale || 1.0);
+  const scale = dino.scale || config.scale || 1.0;
   group.scale.set(scale, scale, scale);
 
   const primaryColor = dino.primaryColor || config.primaryColor;
@@ -49,9 +83,37 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
   const matClaw = createMat('#1c1917', 0.4, 0.2);
   const matBone = createMat('#fef08a', 0.5, 0.1);
 
-  // Hierarchy containers for animations
+  // Hierarchy containers for procedural fallback animations
   const rootGroup = new THREE.Group();
   group.add(rootGroup);
+
+  // Instantiation of Rigged & Animated FBX Model if available
+  let animatedInstance: DinoAnimatedInstance | null = null;
+  const arch = getSpeciesBaseArchetype(dino.speciesId);
+  if (arch) {
+    if (dinoAssetManager.isLoaded(arch)) {
+      animatedInstance = dinoAssetManager.createInstance(dino);
+      if (animatedInstance) {
+        group.add(animatedInstance.group);
+        rootGroup.visible = false;
+      }
+    } else {
+      dinoAssetManager
+        .loadArchetype(arch)
+        .then(() => {
+          if (!animatedInstance) {
+            animatedInstance = dinoAssetManager.createInstance(dino);
+            if (animatedInstance) {
+              group.add(animatedInstance.group);
+              rootGroup.visible = false;
+            }
+          }
+        })
+        .catch(() => {
+          // Keep procedural fallback visible
+        });
+    }
+  }
 
   const bodyGroup = new THREE.Group();
   rootGroup.add(bodyGroup);
@@ -175,8 +237,14 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
       ctx.font = 'bold 15px sans-serif';
       ctx.textAlign = 'left';
       const dietEmoji = config.diet === 'carnivore' ? '🥩' : config.diet === 'herbivore' ? '🌿' : '🐟';
-      const herdTag = currentDino.herdId ? (currentDino.isHerdLeader ? ' ⭐Líder' : ' 🐾Bando') : '';
-      ctx.fillText(`${dietEmoji} ${config.name}${herdTag}`, 12, 26);
+      const coupleTag = currentDino.partnerId ? ' 💕Casal' : '';
+      const herdTag = currentDino.herdId
+        ? currentDino.isHerdLeader
+          ? (config.diet === 'carnivore' ? ' 👑Alfa' : ' ⭐Líder')
+          : (config.diet === 'carnivore' ? ' 🐾Alcatéia' : ' 🛡️Bando')
+        : '';
+      const growth = getDinoGrowthFactor(currentDino.level || 10, !!currentDino.isHerdLeader);
+      ctx.fillText(`${dietEmoji} ${config.name} (${growth.stageName})${coupleTag}${herdTag}`, 12, 26);
 
       ctx.fillStyle = '#facc15';
       ctx.font = 'bold 13px sans-serif';
@@ -214,19 +282,30 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
         ctx.fillStyle = '#a8a29e';
         ctx.font = 'italic 11px sans-serif';
         ctx.textAlign = 'center';
+        const deathTag = currentDino.fightsToTheDeath ? ' • 💀Feroz' : '';
+        const isCrippled = currentDino.hp <= (currentDino.maxHp || 100) * 0.25;
+        const isTired =
+          (currentDino.torpor && currentDino.torpor >= (currentDino.maxTorpor || 100) * 0.35) ||
+          (currentDino.stamina !== undefined && currentDino.stamina <= (currentDino.maxStamina || 100) * 0.20);
+        const vitalTag = isCrippled ? ' • 🩸Abatido' : isTired ? ' • 💨Cansado' : '';
+
         const statePt =
           currentDino.state === 'grazing'
-            ? 'Pastando em área verde'
+            ? '🌿 Pastando em área verde'
             : currentDino.state === 'hunting'
-            ? 'Caçando presas'
+            ? '⚔️ Caçando presa!'
             : currentDino.state === 'fleeing'
-            ? 'Fugindo em pânico!'
+            ? '🏃 Fugindo em pânico!'
+            : currentDino.state === 'defending_herd'
+            ? '🛡️ Defendendo território/par!'
             : currentDino.state === 'attacking'
-            ? 'Em Combate!'
+            ? '💥 Em Combate!'
+            : currentDino.state === 'resting'
+            ? '🍗 Satisfeito / Descansando'
             : currentDino.state === 'migrating'
-            ? 'Migrando com a manada'
-            : 'Patrulhando território';
-        ctx.fillText(statePt, 128, 62);
+            ? '🐾 Migrando com o bando'
+            : '🐾 Patrulhando território';
+        ctx.fillText(`${statePt}${deathTag}${vitalTag}`, 128, 62);
       }
     }
 
@@ -235,8 +314,9 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
 
   updateHudCanvas(dino);
 
-  // Position HUD sprite above dino depending on archetype
-  let hudY = 2.4;
+  // Position HUD sprite above dino depending on archetype and growth factor
+  const dinoGrowth = getDinoGrowthFactor(dino.level || 10, !!dino.isHerdLeader);
+  let hudY = 2.4 * dinoGrowth.scaleMultiplier;
 
   // =========================================================================
   // ARCHETYPE 1: THEROPOD LARGE & SMALL (T-Rex, Spino, Carno, Raptor, Dilo...)
@@ -249,7 +329,7 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     const isDilo = config.id === 'dilophosaurus';
 
     bodyGroup.position.set(0, isLarge ? 1.4 : 0.8, 0);
-    hudY = isLarge ? 3.6 : 2.2;
+    hudY = (isLarge ? 3.6 : 2.2) * dinoGrowth.scaleMultiplier;
 
     // Torso / Pelvis
     const torsoGeo = new THREE.BoxGeometry(isLarge ? 1.3 : 0.7, isLarge ? 1.4 : 0.7, isLarge ? 2.4 : 1.2);
@@ -1014,74 +1094,119 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
       dino.torpor >= (dino.maxTorpor || 100) * 0.75;
     const isMotionLocked = isDead || isSleeping;
 
-    // 1. Interpolate the latest simulation snapshot at render frequency.
-    // A slight buffer (5%) absorbs timer jitter without adding perceptible lag.
-    if (!isMotionLocked && !targetPos.equals(lastTargetPos)) {
-      movementStartPos.copy(group.position);
-      movementEndPos.copy(targetPos);
-      lastTargetPos.copy(targetPos);
-
-      const distance = Math.hypot(
-        movementEndPos.x - movementStartPos.x,
-        movementEndPos.z - movementStartPos.z
-      );
-
-      if (distance > 3.0) {
-        // Large distance jump (tab was inactive, initial spawn, or coordinate teleport):
-        // Snap immediately to destination to prevent high-speed sprint sliding!
-        group.position.copy(movementEndPos);
-        hasMovementSegment = false;
-      } else {
-        const visualSpeed = Math.max(dino.currentSpeed, kinematics.walkSpeed * 0.25) * METER_SCALE;
-        movementDuration = THREE.MathUtils.clamp((distance / visualSpeed) * 1.05, 0.12, 1.8);
-        movementStartTime = time;
-        hasMovementSegment = distance > 0.0001;
-
-        if (hasMovementSegment) {
-          targetRotY = Math.atan2(
-            movementEndPos.x - movementStartPos.x,
-            movementEndPos.z - movementStartPos.z
-          );
-        }
-      }
-    } else if (isMotionLocked) {
-      hasMovementSegment = false;
+    // 1. Vitality & Fatigue State (Healthy / Tired / Crippled)
+    let vitalState: DinoVitalState = 'healthy';
+    if (dino.hp <= (dino.maxHp || 100) * 0.25) {
+      vitalState = 'crippled'; // Abatido / Muito Ferido
+    } else if (
+      (dino.torpor && dino.torpor >= (dino.maxTorpor || 100) * 0.35) ||
+      (dino.stamina !== undefined && dino.stamina <= (dino.maxStamina || 100) * 0.20)
+    ) {
+      vitalState = 'tired'; // Cansado / Sedado
     }
 
-    const prevX = group.position.x;
-    const prevZ = group.position.z;
+    // Dynamic base locomotion speed based on behavior, size growth, and vitality
+    const growth = getDinoGrowthFactor(dino.level || 10, !!dino.isHerdLeader);
+    const isHuntingOrRunning = dino.state === 'hunting' || dino.state === 'fleeing' || dino.state === 'attacking';
+    let baseLocomotionSpeed = (isHuntingOrRunning ? kinematics.sprintSpeed : kinematics.walkSpeed) * growth.scaleMultiplier;
 
-    if (hasMovementSegment) {
-      const progress = THREE.MathUtils.clamp(
-        (time - movementStartTime) / Math.max(movementDuration, 0.001),
-        0,
-        1
-      );
-      // Linear interpolation is intentional: constant velocity prevents the
-      // ease-in/ease-out pulse that made every AI update visually noticeable.
-      group.position.x = THREE.MathUtils.lerp(movementStartPos.x, movementEndPos.x, progress);
-      group.position.z = THREE.MathUtils.lerp(movementStartPos.z, movementEndPos.z, progress);
-      if (progress >= 1) hasMovementSegment = false;
+    if (vitalState === 'crippled') {
+      baseLocomotionSpeed *= 0.35;
+    } else if (vitalState === 'tired') {
+      baseLocomotionSpeed *= 0.55;
     }
 
-    const movedDistanceSq =
-      (group.position.x - prevX) ** 2 + (group.position.z - prevZ) ** 2;
+    // 2. Continuous Proportional Locomotion (Zero sliding sideways & zero teleport snapping)
+    const distToTarget = Math.hypot(targetPos.x - group.position.x, targetPos.z - group.position.z);
 
-    // 2. Continuous Angular Rotation with Species Turn Rate (Slow for heavy titans, snappy for raptors)
+    const isLocomotingState = dino.state === 'patrolling' || dino.state === 'hunting' || dino.state === 'fleeing';
+    const serverSpeed = dino.currentSpeed !== undefined && dino.currentSpeed > 0
+      ? dino.currentSpeed
+      : (isLocomotingState ? (isHuntingOrRunning ? kinematics.sprintSpeed : kinematics.walkSpeed) : 0);
+
+    if (distToTarget > 25.0) {
+      // Coordinate jump / teleport: snap to target
+      group.position.copy(targetPos);
+    } else if (!isMotionLocked && distToTarget > 0.02) {
+      const visualMoveSpeed = Math.max(serverSpeed, 0.8) * METER_SCALE;
+      // Gentle catchup if lagging slightly behind server packet (up to 1.35x),
+      // maintaining steady, uniform stride throughout the 300ms window without stopping:
+      const catchupFactor = distToTarget > visualMoveSpeed * 0.35
+        ? Math.min(1.35, distToTarget / (visualMoveSpeed * 0.30))
+        : 1.0;
+
+      const step = Math.min(distToTarget, visualMoveSpeed * catchupFactor * delta);
+      const nx = (targetPos.x - group.position.x) / distToTarget;
+      const nz = (targetPos.z - group.position.z) / distToTarget;
+
+      group.position.x += nx * step;
+      group.position.z += nz * step;
+
+      // Always align target heading directly along the physical vector of travel!
+      targetRotY = Math.atan2(nx, nz);
+    }
+
+    // Continuous, uninterrupted locomotion speed:
+    // While the creature is in an active movement state (patrolling, hunting, fleeing),
+    // keep its steady walk/run pace without dropping to 0 between intermediate waypoints!
+    // When the server transitions to resting, grazing, attacking, or dead, speed drops to 0 -> graceful fade to idle.
+    const isStationaryState = dino.state === 'grazing' || dino.state === 'resting' || dino.state === 'attacking' || isDead || isSleeping;
+    const animLocomotionSpeed = !isStationaryState && !isMotionLocked && serverSpeed > 0 ? serverSpeed : 0;
+
+    // 3. Smooth & Natural Heading Alignment (Damped Angular Turn)
+    // Turns quickly and organically so the creature never slides sideways like a crab!
     let diffAngle = (targetRotY - group.rotation.y) % (Math.PI * 2);
     if (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
     if (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
 
-    const maxTurnStep = kinematics.turnRate * delta * 1.5;
-    if (Math.abs(diffAngle) > 0.001) {
-      group.rotation.y += Math.sign(diffAngle) * Math.min(Math.abs(diffAngle), maxTurnStep);
-    }
+    const turnRateMultiplier = vitalState === 'crippled' ? 0.5 : vitalState === 'tired' ? 0.75 : 1.0;
+    const turnDamping = Math.min(1.0, kinematics.turnRate * 2.8 * turnRateMultiplier * delta);
+    group.rotation.y += diffAngle * turnDamping;
 
-    // 3. STRICT TERRAIN ELEVATION CLAMPING (Guarantees feet never clip below ground)
+    // 4. STRICT TERRAIN ELEVATION CLAMPING (Guarantees feet never clip below ground)
     const groundElev = getTerrainElevationAt(group.position.x, group.position.z, biome);
     const isFlyer = config.archetype === 'pterosaur';
     const altitude = isFlyer ? (dino.altitude || 14) + Math.sin(time * 1.5) * 1.2 : 0;
     
+    // Dynamically upgrade to Rigged & Animated FBX Model as soon as cached
+    if (!animatedInstance && arch && dinoAssetManager.isLoaded(arch)) {
+      animatedInstance = dinoAssetManager.createInstance(dino);
+      if (animatedInstance) {
+        group.add(animatedInstance.group);
+        rootGroup.visible = false;
+      }
+    }
+
+    // Animate Rigged & Animated FBX Model if present
+    if (animatedInstance) {
+      if (isDead) {
+        animatedInstance.group.rotation.z = -Math.PI / 2.0;
+        animatedInstance.group.position.y = -0.35;
+        group.position.y = groundElev + 0.12;
+        hudSprite.position.set(0, hudY * 0.55, 0);
+        return;
+      }
+      if (isSleeping) {
+        animatedInstance.group.rotation.z = -Math.PI / 2.2;
+        animatedInstance.group.position.y = -0.3;
+        const breatheOffset = Math.sin(time * 0.8) * 0.02;
+        group.position.y = groundElev + 0.15 + breatheOffset;
+        hudSprite.position.set(0, hudY * 0.65, 0);
+        return;
+      }
+
+      animatedInstance.group.rotation.z = 0;
+      animatedInstance.group.position.y = 0;
+      hudSprite.position.set(0, hudY, 0);
+      group.position.y = groundElev + altitude + kinematics.groundOffset;
+
+      const isCombatOrRun = (dino.state === 'hunting' || dino.state === 'fleeing') && vitalState === 'healthy';
+      const isAttacking = dino.state === 'attacking' || !!((dino as any).isAttacking || (dino.lastDamageTaken && dino.lastDamageTaken > 0));
+
+      animatedInstance.update(delta, animLocomotionSpeed, isCombatOrRun, isAttacking, vitalState);
+      return;
+    }
+
     if (isDead) {
       // Dead Carcass on Ground (ragdoll collapse)
       rootGroup.rotation.z = -Math.PI / 2.0;
@@ -1125,12 +1250,12 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     group.position.y = groundElev + altitude + kinematics.groundOffset;
 
     // 4. Stride Kinematics Proportionate to Creature Mass & Leg Length
-    const isMoving = movedDistanceSq > 0.000001 || hasMovementSegment;
-    const effectiveSpeed = isMoving ? Math.max(dino.currentSpeed, kinematics.walkSpeed) : 0;
+    const isMovingProcedural = animLocomotionSpeed > 0.2;
+    const effectiveSpeed = isMovingProcedural ? animLocomotionSpeed : 0;
     const strideFrequency = Math.max(0.7, (effectiveSpeed / kinematics.legScale) * 3.2);
     const animTime = time * strideFrequency;
 
-    if (isMoving) {
+    if (isMovingProcedural) {
       const legSwing = Math.sin(animTime) * 0.52;
       leftLegGroup.rotation.x = legSwing;
       rightLegGroup.rotation.x = -legSwing;
@@ -1204,6 +1329,9 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
   };
 
   const dispose = () => {
+    if (animatedInstance) {
+      animatedInstance.mixer.stopAllAction();
+    }
     hudTexture.dispose();
     hudMaterial.dispose();
     group.traverse((obj) => {
@@ -1219,6 +1347,35 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     });
   };
 
+  let hitFlashTimer: NodeJS.Timeout | null = null;
+  const flashHit = (isTorpor: boolean = false) => {
+    if (animatedInstance) {
+      animatedInstance.flashHit(isTorpor);
+    }
+    const flashColor = new THREE.Color(isTorpor ? '#c084fc' : '#ff2222');
+    group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.material && (mesh.material as any).emissive) {
+          (mesh.material as any).emissive.copy(flashColor);
+          (mesh.material as any).emissiveIntensity = 0.95;
+        }
+      }
+    });
+    if (hitFlashTimer) clearTimeout(hitFlashTimer);
+    hitFlashTimer = setTimeout(() => {
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.material && (mesh.material as any).emissive) {
+            (mesh.material as any).emissive.setHex(0x000000);
+            (mesh.material as any).emissiveIntensity = 0.0;
+          }
+        }
+      });
+    }, 160);
+  };
+
   return {
     group,
     dino,
@@ -1231,8 +1388,12 @@ export function build3DDinosaur(dino: LiveDinosaur): Dinosaur3DModel {
     set targetRotY(val: number) {
       targetRotY = val;
     },
+    get animatedInstance() {
+      return animatedInstance;
+    },
     animate,
     updateStats,
+    flashHit,
     rebase,
     dispose,
   };

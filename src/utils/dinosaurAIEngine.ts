@@ -102,6 +102,7 @@ export function metersToGeoDelta(dxMeters: number, dyMeters: number, lat: number
   return { dLat, dLng };
 }
 
+
 // Physical locomotion & mass characteristics per archetype & species
 export interface DinoKinematics {
   massKg: number;
@@ -114,12 +115,12 @@ export interface DinoKinematics {
 
 export function getDinoKinematics(species: DinoSpeciesConfig): DinoKinematics {
   switch (species.archetype) {
-    case 'sauropod': // Brontosaurus
+    case 'sauropod': // Brontosaurus, Diplodocus
       return {
         massKg: 35000,
-        walkSpeed: 1.0,
-        sprintSpeed: 2.4,
-        turnRate: 0.65,
+        walkSpeed: 2.2,
+        sprintSpeed: 5.2,
+        turnRate: 2.0,
         groundOffset: 0.16,
         legScale: 3.2,
       };
@@ -127,9 +128,9 @@ export function getDinoKinematics(species: DinoSpeciesConfig): DinoKinematics {
       if (species.id === 't_rex' || species.id === 'giga') {
         return {
           massKg: 8500,
-          walkSpeed: 1.8,
-          sprintSpeed: 5.2,
-          turnRate: 1.1,
+          walkSpeed: 3.4,
+          sprintSpeed: 9.6,
+          turnRate: 2.8,
           groundOffset: 0.12,
           legScale: 1.5,
         };
@@ -137,65 +138,73 @@ export function getDinoKinematics(species: DinoSpeciesConfig): DinoKinematics {
       if (species.id === 'spino') {
         return {
           massKg: 9500,
-          walkSpeed: 1.7,
-          sprintSpeed: 5.4,
-          turnRate: 1.0,
+          walkSpeed: 3.2,
+          sprintSpeed: 9.2,
+          turnRate: 2.6,
           groundOffset: 0.12,
           legScale: 1.5,
         };
       }
-      // Carnotaurus, Allosaurus
+      // Carnotaurus, Allosaurus, Baryonyx
       return {
         massKg: 2400,
-        walkSpeed: 2.2,
-        sprintSpeed: 6.2,
-        turnRate: 1.7,
+        walkSpeed: 3.6,
+        sprintSpeed: 10.4,
+        turnRate: 3.4,
         groundOffset: 0.10,
         legScale: 1.3,
       };
-    case 'ceratopsian': // Triceratops
-    case 'thyreophoran': // Stegosaurus, Ankylosaurus
+    case 'ceratopsian': // Triceratops, Pachy
       return {
         massKg: 5000,
-        walkSpeed: 1.3,
-        sprintSpeed: 3.6,
-        turnRate: 1.2,
+        walkSpeed: 2.4,
+        sprintSpeed: 6.8,
+        turnRate: 2.8,
+        groundOffset: 0.12,
+        legScale: 1.1,
+      };
+    case 'thyreophoran': // Stegosaurus, Ankylosaurus, Doedicurus
+      return {
+        massKg: 5000,
+        walkSpeed: 2.2,
+        sprintSpeed: 6.0,
+        turnRate: 2.6,
         groundOffset: 0.12,
         legScale: 1.1,
       };
     case 'hadrosaur': // Parasaurolophus, Iguanodon
       return {
         massKg: 2800,
-        walkSpeed: 1.8,
-        sprintSpeed: 5.0,
-        turnRate: 1.9,
+        walkSpeed: 2.8,
+        sprintSpeed: 8.2,
+        turnRate: 3.6,
         groundOffset: 0.10,
         legScale: 1.1,
       };
-    case 'theropod_small': // Raptor, Dilophosaurus
+    case 'theropod_small': // Raptor, Dilophosaurus, Compy
       return {
         massKg: 80,
-        walkSpeed: 2.6,
-        sprintSpeed: 7.5,
-        turnRate: 3.6,
+        walkSpeed: 3.8,
+        sprintSpeed: 12.0,
+        turnRate: 5.2,
         groundOffset: 0.08,
         legScale: 0.8,
       };
     case 'avian_small': // Dodo
       return {
         massKg: 18,
-        walkSpeed: 1.1,
-        sprintSpeed: 2.8,
-        turnRate: 4.2,
+        walkSpeed: 1.5,
+        sprintSpeed: 4.2,
+        turnRate: 5.0,
         groundOffset: 0.06,
         legScale: 0.45,
       };
     case 'croc_reptile': // Sarcosuchus, Carbonemys
       return {
         massKg: 3000,
-        walkSpeed: 0.9,
-        sprintSpeed: 3.0,
-        turnRate: 0.9,
+        walkSpeed: 1.8,
+        sprintSpeed: 5.5,
+        turnRate: 2.4,
         groundOffset: 0.08,
         legScale: 0.45,
       };
@@ -211,9 +220,9 @@ export function getDinoKinematics(species: DinoSpeciesConfig): DinoKinematics {
     default:
       return {
         massKg: 1000,
-        walkSpeed: 1.5,
-        sprintSpeed: 4.5,
-        turnRate: 1.8,
+        walkSpeed: 2.5,
+        sprintSpeed: 6.5,
+        turnRate: 2.8,
         groundOffset: 0.10,
         legScale: 1.0,
       };

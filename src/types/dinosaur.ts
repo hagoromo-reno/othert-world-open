@@ -148,7 +148,15 @@ export interface LiveDinosaur {
   stateTimer: number;
   herdId?: string;
   isHerdLeader?: boolean;
+  partnerId?: string; // Mate ID for paired species (couples)
+  socialRole?: 'solo' | 'couple_male' | 'couple_female' | 'herd_leader' | 'herd_member' | 'pack_leader' | 'pack_member';
   targetEntityId?: string; // Player or other dino ID
+  huntingTargetId?: string; // Target prey being actively hunted
+  targetPlayerId?: string; // Target player being actively hunted
+  huntStartTime?: number; // Timestamp when current hunt pursuit began
+  fleeingFromId?: string; // Predator causing panic
+  fightsToTheDeath?: boolean; // Berserk or apex predators that never retreat
+  lastDamageTaken?: number; // Recent damage received for floating damage indicators
   lastRoarTime: number;
   lastAttackTime: number;
   spawnTime: number;

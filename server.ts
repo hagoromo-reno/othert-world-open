@@ -47,6 +47,9 @@ interface ServerPlayerPosition {
   heading: number;
   lastSequence: number;
   updatedAt: number;
+  isStealthActive?: boolean;
+  isDead?: boolean;
+  respawnInvisibilityRemaining?: number;
 }
 
 interface ClientState {
@@ -276,6 +279,7 @@ function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) 
             type: 'dino_state_updated',
             dino: res.dino,
             dinoId: res.dino.id,
+            damageTaken: damage,
             currentHp: res.dino.hp,
             currentTorpor: res.dino.torpor,
             isUnconscious: res.dino.isUnconscious,
@@ -299,6 +303,7 @@ function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) 
             type: 'dino_state_updated',
             dino: res.dino,
             dinoId: res.dino.id,
+            torporTaken: torporDmg,
             currentHp: res.dino.hp,
             currentTorpor: res.dino.torpor,
             isUnconscious: res.dino.isUnconscious,
@@ -464,6 +469,9 @@ function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) 
           lat,
           lng,
           heading,
+          isStealthActive: Boolean(message.isStealthActive || message.isSneaking),
+          isDead: Boolean(message.isDead),
+          respawnInvisibilityRemaining: Number(message.respawnInvisibilityRemaining) || 0,
           lastSequence: sequence,
           updatedAt: now,
         };
@@ -521,11 +529,19 @@ function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) 
     });
   });
 
-  // Authoritative World Active Cell Tick (every 2s): gentle dino roaming & node respawns
+  // Authoritative World Active Cell Tick (every 300ms for continuous locomotion, eliminating ticks & stutters)
+  let cellTickCounter = 0;
   setInterval(() => {
     if (realtimeClients.size === 0) return;
-    const playerCoords = Array.from(realtimePlayerPositions.values()).map((p) => ({ lat: p.lat, lng: p.lng }));
-    const tickResult = tickActiveSpatialCells(playerCoords);
+    cellTickCounter++;
+    const playerCoords = Array.from(realtimePlayerPositions.values()).map((p) => ({
+      id: p.playerId,
+      lat: p.lat,
+      lng: p.lng,
+      isSneaking: Boolean(p.isStealthActive),
+      isDead: Boolean(p.isDead || (p.respawnInvisibilityRemaining && p.respawnInvisibilityRemaining > 0)),
+    }));
+    const tickResult = tickActiveSpatialCells(playerCoords, 0.3);
 
     if (tickResult.movedDinos.length > 0) {
       const moveMsg = JSON.stringify({ type: 'dino_positions', dinos: tickResult.movedDinos, serverTime: Date.now() });
@@ -534,47 +550,53 @@ function attachRealtimeWorldServer(httpServer: ReturnType<typeof createServer>) 
       });
     }
 
-    tickResult.respawnedNodes.forEach((node) => {
-      const respawnMsg = JSON.stringify({
-        type: 'node_state_updated',
-        node,
-        nodeId: node.id,
-        currentHealth: node.maxHealth,
-        isDepleted: false,
-        serverTime: Date.now(),
+    // Run resource respawns & corpse cleanup every ~2.1 seconds (7 ticks)
+    if (cellTickCounter % 7 === 0) {
+      tickResult.respawnedNodes.forEach((node) => {
+        const respawnMsg = JSON.stringify({
+          type: 'node_state_updated',
+          node,
+          nodeId: node.id,
+          currentHealth: node.maxHealth,
+          isDepleted: false,
+          serverTime: Date.now(),
+        });
+        realtimeClients.forEach((_c, s) => {
+          if (s.readyState === WebSocket.OPEN) s.send(respawnMsg);
+        });
       });
-      realtimeClients.forEach((_c, s) => {
-        if (s.readyState === WebSocket.OPEN) s.send(respawnMsg);
+
+      tickResult.removedDinos.forEach((dinoId) => {
+        const remMsg = JSON.stringify({ type: 'dino_removed', dinoId, serverTime: Date.now() });
+        realtimeClients.forEach((_c, s) => {
+          if (s.readyState === WebSocket.OPEN) s.send(remMsg);
+        });
       });
-    });
+    }
 
     // Broadcast unconscious dino taming & torpor changes from server tick
-    tickResult.updatedDinos.forEach((dino) => {
-      const updateMsg = JSON.stringify({
-        type: 'dino_state_updated',
-        dino,
-        dinoId: dino.id,
-        currentHp: dino.hp,
-        currentTorpor: dino.torpor,
-        isUnconscious: dino.isUnconscious,
-        isDead: dino.isDead,
-        tameProgress: dino.tameProgress,
-        tamingInventory: dino.tamingInventory,
-        hunger: dino.hunger,
-        serverTime: Date.now(),
+    if (tickResult.updatedDinos.length > 0) {
+      tickResult.updatedDinos.forEach((dino) => {
+        const updateMsg = JSON.stringify({
+          type: 'dino_state_updated',
+          dino,
+          dinoId: dino.id,
+          damageTaken: dino.lastDamageTaken,
+          currentHp: dino.hp,
+          currentTorpor: dino.torpor,
+          isUnconscious: dino.isUnconscious,
+          isDead: dino.isDead,
+          tameProgress: dino.tameProgress,
+          tamingInventory: dino.tamingInventory,
+          hunger: dino.hunger,
+          serverTime: Date.now(),
+        });
+        realtimeClients.forEach((_c, s) => {
+          if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
+        });
       });
-      realtimeClients.forEach((_c, s) => {
-        if (s.readyState === WebSocket.OPEN) s.send(updateMsg);
-      });
-    });
-
-    tickResult.removedDinos.forEach((dinoId) => {
-      const remMsg = JSON.stringify({ type: 'dino_removed', dinoId, serverTime: Date.now() });
-      realtimeClients.forEach((_c, s) => {
-        if (s.readyState === WebSocket.OPEN) s.send(remMsg);
-      });
-    });
-  }, 2000);
+    }
+  }, 300);
 
   return webSocketServer;
 }

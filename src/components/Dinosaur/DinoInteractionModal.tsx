@@ -146,21 +146,58 @@ export const DinoInteractionModal: React.FC<DinoInteractionModalProps> = ({
                 </p>
               </div>
             </div>
+          ) : dino.state === 'fleeing' ? (
+            <div className="p-2.5 rounded-xl bg-amber-950/80 border border-amber-500/60 flex items-center gap-2 text-amber-200 text-xs font-bold animate-pulse">
+              <Footprints className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>🏃 Em Fuga Desesperada! A criatura quebrou o combate e está correndo para salvar a vida.</span>
+            </div>
           ) : dino.state === 'hunting' || dino.state === 'attacking' ? (
             <div className="p-2.5 rounded-xl bg-red-950/80 border border-red-500/50 flex items-center gap-2 text-red-200 text-xs font-bold">
               <AlertTriangle className="w-4 h-4 text-red-400 animate-bounce shrink-0" />
-              <span>Ameaça Ativa! O dinossauro está hostil e em combate.</span>
+              <span>⚔️ Predador em Caçada! O dinossauro está perseguindo ativamente uma presa.</span>
+            </div>
+          ) : dino.state === 'defending_herd' ? (
+            <div className="p-2.5 rounded-xl bg-amber-950/80 border border-amber-500/50 flex items-center gap-2 text-amber-200 text-xs font-bold">
+              <Shield className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>🛡️ Defesa Territorial! O animal está em guarda protegendo seu parceiro ou rebanho.</span>
             </div>
           ) : (
-            <div className="p-2.5 rounded-xl bg-stone-800/80 border border-stone-700 flex items-center gap-2 text-stone-300 text-xs">
-              <Footprints className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>
-                {dino.herdId
-                  ? dino.isHerdLeader
-                    ? 'Líder de Bando patrulhando o bioma.'
-                    : 'Membro da manada seguindo o alfa.'
-                  : 'Espécime selvagem em seu hábitat natural.'}
-              </span>
+            <div className="p-2.5 rounded-xl bg-stone-800/80 border border-stone-700 space-y-1.5 text-stone-300 text-xs">
+              <div className="flex items-center gap-2">
+                <Footprints className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="font-bold text-stone-200">
+                  {dino.partnerId
+                    ? `💕 Casal de Dinossauros (${dino.gender === 'male' ? 'Macho' : 'Fêmea'})`
+                    : dino.herdId
+                    ? config.diet === 'carnivore'
+                      ? `🐾 Alcatéia (${dino.isHerdLeader ? 'Alfa da Matilha' : 'Membro Caçador'})`
+                      : `🛡️ Rebanho (${dino.isHerdLeader ? 'Líder Alfa da Manada' : 'Membro da Manada'})`
+                    : '🦅 Predador Solitário Territorial'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px]">
+                <span className="px-2 py-0.5 rounded-md bg-stone-700/80 border border-stone-600 text-stone-300">
+                  {config.diet === 'carnivore' ? '🥩 Carnívoro' : config.diet === 'piscivore' ? '🐟 Piscívoro' : '🌿 Herbívoro'}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-stone-700/80 border border-stone-600 text-stone-300">
+                  {config.temperament === 'aggressive'
+                    ? '⚔️ Agressivo'
+                    : config.temperament === 'pack_hunter'
+                    ? '🐾 Caçador em Matilha'
+                    : config.temperament === 'defensive'
+                    ? '🛡️ Defensivo'
+                    : config.temperament === 'territorial'
+                    ? '⚠️ Territorial'
+                    : '💨 Arisco / Dócil'}
+                </span>
+                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                  dino.fightsToTheDeath
+                    ? 'bg-red-950/80 border-red-500/60 text-red-300'
+                    : 'bg-amber-950/80 border-amber-500/60 text-amber-300'
+                }`}>
+                  {dino.fightsToTheDeath ? '💀 Luta até a morte!' : '🏃 Foge se o HP ficar baixo'}
+                </span>
+              </div>
             </div>
           )}
 

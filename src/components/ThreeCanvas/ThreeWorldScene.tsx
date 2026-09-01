@@ -24,7 +24,8 @@ import {
 import { useGame } from '../../context/GameContext';
 import { build3DCharacter, Character3DModel } from '../../utils/threeCharacterBuilder';
 import { create3DResourceNode, create3DDungeonPortal, Node3DObject, Dungeon3DObject } from '../../utils/threeWorldObjects';
-import { build3DDinosaur, Dinosaur3DModel } from '../../utils/threeDinosaurBuilder';
+import { build3DDinosaur, Dinosaur3DModel, getDinoPhysicalRadius } from '../../utils/threeDinosaurBuilder';
+import { dinoAssetManager } from '../../utils/dinosaurModelManager';
 import { DEFAULT_CHARACTER_APPEARANCE } from '../../data/characterPresets';
 import { BIOMES_INFO } from '../../data/gameData';
 import { calculateCombatLevel, getDistanceMeters } from '../../utils/gameMath';
@@ -146,6 +147,54 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
   const constructionPreviewMeshRef = useRef<THREE.Mesh | null>(null);
   const hemisphereLightRef = useRef<THREE.HemisphereLight | null>(null);
   const directionalLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const floatingDamagesRef = useRef<Array<{ sprite: THREE.Sprite; initialY: number; createdAt: number }>>([]);
+
+  const spawnDamageNumber = useCallback((x: number, y: number, z: number, amount: number, isTorpor: boolean = false) => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 160, 80);
+      ctx.font = '900 34px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const text = isTorpor ? `+${amount} ⚡` : `-${amount}`;
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#000000';
+      ctx.strokeText(text, 80, 40);
+
+      if (isTorpor) {
+        ctx.fillStyle = '#c084fc';
+      } else if (amount >= 50) {
+        ctx.fillStyle = '#facc15';
+      } else {
+        ctx.fillStyle = '#ef4444';
+      }
+      ctx.fillText(text, 80, 40);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.needsUpdate = true;
+    const mat = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      opacity: 1.0,
+      depthTest: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(2.2, 1.1, 1.0);
+    sprite.position.set(x + (Math.random() - 0.5) * 0.6, y, z + (Math.random() - 0.5) * 0.6);
+    scene.add(sprite);
+    floatingDamagesRef.current.push({
+      sprite,
+      initialY: y,
+      createdAt: performance.now(),
+    });
+  }, []);
 
 
   // Map Feature Set State
@@ -464,6 +513,11 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
     controls.screenSpacePanning = true;
     controlsRef.current = controls;
 
+    // Preload Animated Dinosaur FBX Models into memory cache
+    dinoAssetManager.preloadAll().catch((err) => {
+      console.warn('[ThreeWorldScene] Dino animated models preload notice:', err);
+    });
+
     // 5. Lighting
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.95);
     scene.add(hemiLight);
@@ -651,6 +705,8 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         dino3D.animate(time, delta, currentBiome);
       });
 
+
+
       // Animate Active Companion (Locomotion, Harvest Stance, Hologram Aura)
       if (companion3DRef.current) {
         companion3DRef.current.animate(time, delta, currentBiome);
@@ -669,6 +725,24 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
           pos[i] += Math.sin(time + pos[i - 1]) * 0.012;
         }
         particlesRef.current.geometry.attributes.position.needsUpdate = true;
+      }
+
+      // Animate 3D Floating Damage Numbers
+      const nowMs = performance.now();
+      for (let i = floatingDamagesRef.current.length - 1; i >= 0; i--) {
+        const item = floatingDamagesRef.current[i];
+        const elapsed = (nowMs - item.createdAt) / 1000;
+        if (elapsed >= 1.25) {
+          scene.remove(item.sprite);
+          item.sprite.material.map?.dispose();
+          item.sprite.material.dispose();
+          floatingDamagesRef.current.splice(i, 1);
+        } else {
+          item.sprite.position.y = item.initialY + elapsed * 1.8;
+          if (elapsed > 0.55) {
+            item.sprite.material.opacity = Math.max(0, 1 - (elapsed - 0.55) / 0.7);
+          }
+        }
       }
 
       renderer.render(scene, camera);
@@ -1105,6 +1179,15 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
 
       dungObj.group.position.set(posX, getTerrainElevationAt(posX, posZ, currentBiome), posZ);
     });
+  }, [nodes, dungeons, user?.location.lat, user?.location.lng, currentBiome]);
+
+  // Synchronize 3D Dinosaurs & Active Companion (100% ISOLATED from client player movement)
+  useEffect(() => {
+    if (!sceneRef.current) return;
+    const scene = sceneRef.current;
+    const rad = Math.PI / 180;
+    const anchorLat = worldAnchorRef.current.lat || userRef.current?.location.lat || -23.5874;
+    const anchorLng = worldAnchorRef.current.lng || userRef.current?.location.lng || -46.6576;
 
     // Synchronize 3D Dinosaurs at real-time GPS coordinates
     const currentDinoMap = dinos3DMapRef.current;
@@ -1139,6 +1222,23 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         scene.add(dino3D.group);
         currentDinoMap.set(dino.id, dino3D);
       } else {
+        const prevHp = dino3D.dino.hp;
+        const prevTorpor = dino3D.dino.torpor;
+
+        if (dino.hp < prevHp) {
+          const dmg = prevHp - dino.hp;
+          spawnDamageNumber(posX, elev + 2.4, posZ, dmg, false);
+          dino3D.flashHit(false);
+        } else if (dino.lastDamageTaken && dino.lastDamageTaken > 0) {
+          spawnDamageNumber(posX, elev + 2.4, posZ, dino.lastDamageTaken, false);
+          dino3D.flashHit(false);
+          dino.lastDamageTaken = undefined;
+        } else if (dino.torpor > prevTorpor && (dino.torpor - prevTorpor) >= 4) {
+          const torp = Math.round(dino.torpor - prevTorpor);
+          spawnDamageNumber(posX, elev + 2.4, posZ, torp, true);
+          dino3D.flashHit(true);
+        }
+
         dino3D.targetPos.set(posX, elev + dino3D.kinematics.groundOffset, posZ);
         dino3D.dino.currentSpeed = dino.currentSpeed;
         dino3D.dino.state = dino.state;
@@ -1243,7 +1343,7 @@ export const ThreeWorldScene: React.FC<ThreeWorldSceneProps> = ({
         companionAuraRef.current = null;
       }
     }
-  }, [nodes, dungeons, dinos, activeCompanion, user?.location.lat, user?.location.lng, currentBiome, featureSet]);
+  }, [dinos, activeCompanion, currentBiome]);
 
 
   // Click Raycasting without triggering during camera orbit/pan

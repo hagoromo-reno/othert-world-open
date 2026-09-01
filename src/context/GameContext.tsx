@@ -529,6 +529,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     lng: u.lng,
                     heading: u.heading,
                     state: u.state || dino.state,
+                    currentSpeed: u.currentSpeed !== undefined ? u.currentSpeed : dino.currentSpeed,
                   };
                 })
               );
@@ -703,6 +704,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             lng: currentUser.location.lng,
             heading: currentUser.location.heading || 0,
             isMoving: false,
+            isStealthActive: Boolean(isStealthActive),
+            isDead: Boolean((currentUser.hp || 100) <= 0),
+            respawnInvisibilityRemaining: Number(respawnInvisibilityRemaining) || 0,
           })
         );
       } else if (!isDisposed && (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED)) {
@@ -1618,6 +1622,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lng: newLng,
           heading,
           isMoving: true,
+          isStealthActive: Boolean(isStealthActive),
+          isDead: Boolean((updated.hp || 100) <= 0),
+          respawnInvisibilityRemaining: Number(respawnInvisibilityRemaining) || 0,
         });
       }
 
@@ -1629,6 +1636,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lng: newLng,
           heading,
           isMoving: false,
+          isStealthActive: Boolean(isStealthActive),
+          isDead: Boolean((updated.hp || 100) <= 0),
+          respawnInvisibilityRemaining: Number(respawnInvisibilityRemaining) || 0,
         });
       }, 140);
 
